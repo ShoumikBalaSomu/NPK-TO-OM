@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Soil %OM Prediction — 7-in-1 NPK &amp; Random Forest</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f6f8f5;
+      --surface: #ffffff;
+      --surface-alt: #f0f5f1;
+      --primary: #1b4332;
+      --accent: #2d6a4f;
+      --navy: #1e3a5f;
+      --text: #1b2420;
+      --muted: #4b5d54;
+      --border: #d7e2da;
+      --colab: #f9ab00;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    header {
+      background: linear-gradient(155deg, #122c21 0%, #1b4332 55%, #1e3a5f 100%);
+      color: #fff;
+      padding: 3.4rem 1.5rem 2.9rem;
+      text-align: center;
+      border-bottom: 4px solid #52b788;
+    }
+    .badge-row {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 1.15rem;
+    }
+    .pill {
+      background: rgba(255, 255, 255, 0.13);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      padding: 0.28rem 0.8rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    header h1 {
+      font-family: "Space Grotesk", "Inter", sans-serif;
+      font-size: clamp(1.85rem, 3.4vw, 2.75rem);
+      max-width: 840px;
+      margin: 0 auto 0.75rem;
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+    }
+    header p {
+      max-width: 680px;
+      margin: 0 auto 1.65rem;
+      color: #dbe7e0;
+      font-size: 1.03rem;
+    }
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 0.65rem 1.25rem;
+      border-radius: 8px;
+      font-weight: 600;
+      text-decoration: none;
+      font-size: 0.93rem;
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); filter: brightness(1.04); }
+    .btn:focus-visible, .mirror-link:focus-visible {
+      outline: 3px solid #95d5b2;
+      outline-offset: 2px;
+    }
+    .btn-colab { background: var(--colab); color: #111827; }
+    .btn-light { background: #ffffff; color: var(--primary); }
+    .btn-outline { border: 1px solid rgba(255, 255, 255, 0.55); color: #ffffff; }
+    main {
+      max-width: 1040px;
+      margin: 2rem auto 3rem;
+      padding: 0 1.25rem;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.5rem;
+    }
+    section {
+      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.6rem 1.75rem;
+    }
+    h2 {
+      font-family: "Space Grotesk", "Inter", sans-serif;
+      color: var(--primary);
+      font-size: 1.3rem;
+      margin-bottom: 0.85rem;
+      border-bottom: 2px solid #e3efe7;
+      padding-bottom: 0.45rem;
+    }
+    .lead { color: var(--muted); font-size: 0.94rem; margin-bottom: 1rem; }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 0.85rem;
+      margin-top: 0.5rem;
+    }
+    .metric-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.95rem 1rem;
+    }
+    .metric-label {
+      font-size: 0.78rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .metric-value {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 1.45rem;
+      font-weight: 700;
+      color: var(--primary);
+      margin: 0.25rem 0 0.15rem;
+    }
+    .metric-sub { font-size: 0.8rem; color: var(--muted); }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.9rem;
+      margin-top: 0.75rem;
+    }
+    .card {
+      min-width: 0;
+      background: #f9fbfa;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem;
+    }
+    .card h3 { color: var(--navy); font-size: 0.98rem; margin-bottom: 0.35rem; }
+    .card p { font-size: 0.89rem; color: var(--muted); overflow-wrap: anywhere; }
+    code {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 0.84em;
+      background: #eef3ef;
+      padding: 0.12rem 0.35rem;
+      border-radius: 4px;
+      color: #163326;
+      overflow-wrap: anywhere;
+    }
+    .diagram-box {
+      min-width: 0;
+      max-width: 100%;
+      background: #fbfdfb;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem;
+      margin-top: 0.85rem;
+      overflow-x: auto;
+      text-align: center;
+    }
+    .diagram-box svg { max-width: 100%; height: auto; }
+    .diagram-caption {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 0.5rem;
+      text-align: left;
+    }
+    .plot-stack {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.25rem;
+      margin-top: 0.75rem;
+    }
+    figure {
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem;
+      background: #fff;
+    }
+    figure img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 6px;
+    }
+    figcaption {
+      margin-top: 0.55rem;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+    .table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
+    @media (max-width: 640px) {
+      header { padding: 2.5rem 1rem 2.2rem; }
+      main { padding: 0 0.85rem; }
+      section { padding: 1.15rem 1rem; }
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 0.5rem;
+      font-size: 0.9rem;
+    }
+    th, td {
+      padding: 0.58rem 0.72rem;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      white-space: nowrap;
+    }
+    th { background: var(--navy); color: #fff; font-weight: 600; }
+    tr:nth-child(even) td { background: #f8faf9; }
+    .mirrors {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      margin-top: 0.8rem;
+    }
+    .mirror-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0.55rem 1.05rem;
+      border-radius: 8px;
+      background: var(--surface-alt);
+      color: var(--primary);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.92rem;
+      border: 1px solid var(--border);
+    }
+    .mirror-link:hover { background: #e1ece5; }
+    footer {
+      text-align: center;
+      padding: 1.5rem 1rem 2rem;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="badge-row">
+      <span class="pill">RandomForestRegressor Only</span>
+      <span class="pill">Single scikit-learn Pipeline</span>
+      <span class="pill">7-in-1 WiFi NPK IoT</span>
+      <span class="pill">DIU CSE FYDP</span>
+    </div>
+    <h1>Soil Organic Matter (%OM) Prediction from 7-in-1 NPK Sensors</h1>
+    <p>A leak-free scikit-learn Random Forest pipeline trained on Kaggle soil chemistry data and tested on five baseline Bangladesh soil samples ahead of Phase-II compost trials.</p>
+    <div class="cta-row">
+      <a class="btn btn-colab" href="https://colab.research.google.com/github/ShoumikBalaSomu/NPK-TO-OM/blob/main/soil_om_random_forest_pipeline.ipynb">Open in Google Colab</a>
+      <a class="btn btn-light" href="https://github.com/ShoumikBalaSomu/NPK-TO-OM">View on GitHub</a>
+      <a class="btn btn-outline" href="https://www.kaggle.com/datasets/rahuljaiswalonkaggle/soil-fertility-dataset">Kaggle Dataset</a>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <h2>Verified Held-Out Evaluation (Kaggle <code>dataset1.csv</code>, n = 880)</h2>
+      <p class="lead">Target derived via Van Bemmelen conversion (<code>%OM = 1.724 &times; %OC</code>) with zero NaN targets. 5-fold CV selected <code>RandomForestRegressor(criterion="absolute_error", n_estimators=200, max_depth=8, min_samples_leaf=4)</code>.</p>
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-label">Held-Out MAE</div>
+          <div class="metric-value">0.3897</div>
+          <div class="metric-sub">%OM across 176 test rows</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Held-Out RMSE</div>
+          <div class="metric-value">0.4782</div>
+          <div class="metric-sub">%OM error spread</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">R&sup2; Score</div>
+          <div class="metric-value">0.0170</div>
+          <div class="metric-sub">Mean bias: +0.0167 %OM</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">95% PI Coverage</div>
+          <div class="metric-value">83.52%</div>
+          <div class="metric-sub">Empirical tree interval</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>System Architecture &amp; Pipeline Flow</h2>
+      <p class="lead">Every cleaning rule, median imputation step, nutrient interaction, scaler, and tree ensemble lives inside a single <code>sklearn.pipeline.Pipeline</code>.</p>
+
+      <div class="diagram-box">
+        <div class="diagram-caption">End-to-End Flow</div>
+        <pre class="mermaid">
+flowchart LR
+  A["Sensor Inputs (7-in-1 NPK)"] --> B["Cleaning &amp; Interactions"]
+  B --> C["Random Forest Pipeline"]
+  C --> D["%OM + 95% Uncertainty"]
+  D --> E["Phase-II Compost Trials"]
+        </pre>
+      </div>
+
+      <div class="diagram-box">
+        <div class="diagram-caption">Pipeline Mindmap</div>
+        <pre class="mermaid">
+mindmap
+  root((Soil %OM Pipeline))
+    Sensor Inputs
+      7-in-1 WiFi NPK
+      N, P, K, pH, EC
+      Temp &amp; Moisture
+    Cleaning &amp; Features
+      pH 3.0 to 10.5 Bounds
+      Median Imputation
+      NPK_sum, N/P, N/K, EC/pH
+      EC x Moisture, Temp x Moisture
+    Random Forest Only
+      RobustScaler
+      RandomForestRegressor
+      5-Fold CV Tuned
+    Outputs &amp; Phase-II
+      %OM = 1.724 x %OC
+      95% Tree Interval
+      Compost Field Trials
+        </pre>
+      </div>
+
+      <div class="grid-4">
+        <div class="card">
+          <h3>1. SoilDomainCleaner</h3>
+          <p>Flags sensor glitches outside agronomic bounds (<code>pH 3.0–10.5</code>, catching Cumilla 2's raw <code>0.12</code> glitch &amp; 4 Kaggle rows) as <code>NaN</code>.</p>
+        </div>
+        <div class="card">
+          <h3>2. Median Imputation</h3>
+          <p><code>SimpleImputer(strategy="median")</code> fits strictly inside training folds with zero leakage.</p>
+        </div>
+        <div class="card">
+          <h3>3. Nutrient Interactions</h3>
+          <p>Engineers <code>NPK_sum</code>, <code>N_to_P</code>, <code>N_to_K</code>, <code>EC_per_pH</code>, plus moisture terms on 7-in-1 data.</p>
+        </div>
+        <div class="card">
+          <h3>4. Random Forest + 95% PI</h3>
+          <p><code>RobustScaler</code> feeds strictly into <code>RandomForestRegressor</code> with tree-level prediction intervals.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Notebook Plots &amp; Model Diagnostics</h2>
+      <p class="lead">Exported directly from executing <code>soil_om_random_forest_pipeline.ipynb</code> on the Kaggle benchmark and Phase-I baseline readings.</p>
+      <div class="plot-stack">
+        <figure>
+          <img src="assets/om_distribution_corr.png" alt="Distribution of Soil Organic Matter and Correlation Heatmap" />
+          <figcaption><strong>Exploratory Analysis:</strong> Mineral-soil <code>%OM</code> clusters between 0.17% and 2.19% (median 1.02%), with weak linear correlation against N/P/K/pH/EC alone.</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/rf_actual_vs_pred.png" alt="Random Forest Predicted vs Actual %OM and Feature Importance" />
+          <figcaption><strong>Model Diagnostics:</strong> Held-out predicted vs. actual <code>%OM</code> with 95% tree intervals alongside Random Forest feature importances (top 4 features are engineered domain ratios).</figcaption>
+        </figure>
+        <figure>
+          <img src="assets/phase1_baseline_npk.png" alt="Phase-I Baseline NPK Profiles and Estimated %OM" />
+          <figcaption><strong>Phase-I Field Baseline:</strong> Nutrient profiles and pre-compost <code>%OM</code> interval estimates across five baseline Bangladesh soil sites.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section>
+      <h2>Phase-I Baseline 7-in-1 Sensor Readings (Without Compost)</h2>
+      <p class="lead">Collected November 23, 2026 via ESRC Device - 1 (<code>iot.websoftbd.net</code>). Cumilla 2 pH field-verified at <code>7.12</code>.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Location</th><th>Temp (&deg;C)</th><th>Moisture (%)</th><th>EC</th><th>pH</th><th>N</th><th>P</th><th>K</th><th>Est. %OM</th><th>95% Interval</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>Cumilla</strong></td><td>24.4</td><td>100</td><td>0.396</td><td>7.11</td><td>25</td><td>34</td><td>86</td><td>1.154</td><td>0.499 – 1.845</td></tr>
+            <tr><td><strong>Garden Soil</strong></td><td>24.8</td><td>72</td><td>0.332</td><td>7.78</td><td>22</td><td>30</td><td>76</td><td>1.206</td><td>0.500 – 1.845</td></tr>
+            <tr><td><strong>Uttara Lal</strong></td><td>25.3</td><td>41</td><td>0.200</td><td>7.60</td><td>15</td><td>21</td><td>53</td><td>1.258</td><td>0.500 – 1.845</td></tr>
+            <tr><td><strong>Uttara</strong></td><td>25.5</td><td>50</td><td>0.217</td><td>7.71</td><td>16</td><td>22</td><td>56</td><td>1.228</td><td>0.500 – 1.845</td></tr>
+            <tr><td><strong>Cumilla 2</strong></td><td>25.3</td><td>100</td><td>0.200</td><td>7.12</td><td>15</td><td>21</td><td>53</td><td>1.181</td><td>0.422 – 1.845</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2>Repository Mirrors &amp; Notebook</h2>
+      <p class="lead">Mirrored across four Git hosting platforms with automated CI checks (<code>ruff</code>, <code>pytest</code>, single-notebook validation):</p>
+      <div class="mirrors">
+        <a class="mirror-link" href="https://github.com/ShoumikBalaSomu/NPK-TO-OM">GitHub</a>
+        <a class="mirror-link" href="https://gitlab.com/ShoumikBalaSomu/npk-to-om">GitLab</a>
+        <a class="mirror-link" href="https://bitbucket.org/shoumikbalasomu/npk-to-om">Bitbucket</a>
+        <a class="mirror-link" href="https://sourceforge.net/projects/npk-to-om/">SourceForge</a>
+        <a class="mirror-link" href="https://colab.research.google.com/github/ShoumikBalaSomu/NPK-TO-OM/blob/main/soil_om_random_forest_pipeline.ipynb">Colab Notebook</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    Shoumik Bala Somu (232-15-657) &amp; Abubakkar Siddik (232-15-271) &middot; Department of CSE, Daffodil International University &middot; MIT License
+  </footer>
+
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: 'base',
+      themeVariables: {
+        primaryColor: '#e6f4ea',
+        primaryTextColor: '#1b4332',
+        primaryBorderColor: '#2d6a4f',
+        lineColor: '#2d6a4f',
+        secondaryColor: '#edf2f7',
+        tertiaryColor: '#f8fafc',
+        fontFamily: 'Inter, sans-serif'
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,117 @@
+"""Automated Software Quality Management (SQM) tests for the %OM Random Forest Pipeline."""
+
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+import pytest
+from sklearn.ensemble import RandomForestRegressor
+
+from src.soil_om_pipeline import (
+    VAN_BEMMELEN_FACTOR,
+    SoilDomainCleaner,
+    SoilInteractionEngineer,
+    build_soil_om_pipeline,
+    derive_om_target,
+    predict_om_with_uncertainty,
+    standardize_column_names,
+)
+
+
+def _sample_training_frame(n_rows: int = 80) -> pd.DataFrame:
+    """Deterministic agronomic fixture mirroring Kaggle + 7-in-1 sensor schema."""
+    rng = np.random.default_rng(42)
+    n = rng.uniform(10, 350, n_rows)
+    p = rng.uniform(5, 120, n_rows)
+    k = rng.uniform(20, 600, n_rows)
+    ph = rng.uniform(5.2, 8.2, n_rows)
+    ec = rng.uniform(0.1, 1.5, n_rows)
+    temp = rng.uniform(20.0, 32.0, n_rows)
+    moist = rng.uniform(25.0, 95.0, n_rows)
+    oc = np.clip(0.35 + 0.002 * n + 0.003 * p + 0.35 * ec + rng.normal(0, 0.08, n_rows), 0.1, 4.5)
+    return pd.DataFrame(
+        {
+            "N": n,
+            "P": p,
+            "K": k,
+            "pH": ph,
+            "EC": ec,
+            "Temperature": temp,
+            "Moisture": moist,
+            "OC": oc,
+        }
+    )
+
+
+def test_column_standardization_and_om_conversion():
+    raw = pd.DataFrame({"nitrogen": [20], "ph": [7.1], "ec": [0.3], "oc": [1.0]})
+    norm = standardize_column_names(raw)
+    assert {"N", "pH", "EC", "OC"}.issubset(norm.columns)
+    om = derive_om_target(raw)
+    assert pytest.approx(om.iloc[0], rel=1e-4) == VAN_BEMMELEN_FACTOR
+
+
+def test_domain_cleaner_flags_sensor_glitches():
+    # Reproduces the real Phase-I Cumilla 2 pH=0.12 display glitch and negative NPK
+    dirty = pd.DataFrame({"N": [-5.0, 25.0], "pH": [0.12, 7.12], "EC": [0.2, 99.0]})
+    cleaner = SoilDomainCleaner().fit(dirty)
+    cleaned = cleaner.transform(dirty)
+    assert np.isnan(cleaned.loc[0, "N"])
+    assert np.isnan(cleaned.loc[0, "pH"])
+    assert np.isnan(cleaned.loc[1, "EC"])
+    assert cleaned.loc[1, "pH"] == pytest.approx(7.12)
+
+
+def test_interaction_engineer_creates_7in1_features():
+    df = _sample_training_frame(5).drop(columns=["OC"])
+    eng = SoilInteractionEngineer().fit(df)
+    out = eng.transform(df)
+    for col in ("NPK_sum", "N_to_P", "N_to_K", "EC_per_pH", "EC_x_Moisture", "Temp_x_Moisture"):
+        assert col in out.columns
+
+
+def test_full_random_forest_pipeline_handles_missing_and_serializes(tmp_path: Path):
+    df = _sample_training_frame(80)
+    features = ["N", "P", "K", "pH", "EC", "Temperature", "Moisture"]
+    X = df[features].copy()
+    y = derive_om_target(df).values
+
+    # Inject missing values & sensor glitches into training & inference inputs
+    X.loc[0, "pH"] = 0.12  # glitch
+    X.loc[1, "EC"] = np.nan
+
+    pipe = build_soil_om_pipeline(features, n_estimators=40, random_state=42)
+    assert isinstance(pipe.named_steps["model"], RandomForestRegressor)
+
+    pipe.fit(X, y)
+    pred = predict_om_with_uncertainty(pipe, X.iloc[:5])
+    assert pred.om_pred.shape == (5,)
+    assert np.all(pred.om_pred >= 0.0)
+    assert np.all(pred.lower_95 <= pred.upper_95)
+
+    # Verify joblib round-trip
+    out_file = tmp_path / "rf_pipe.joblib"
+    joblib.dump(pipe, out_file)
+    loaded = joblib.load(out_file)
+    np.testing.assert_allclose(loaded.predict(X.iloc[:5]), pipe.predict(X.iloc[:5]))
+
+
+def test_phase1_baseline_csv_exists_and_is_valid():
+    csv_path = Path("data/phase1_baseline_npk7in1.csv")
+    assert csv_path.exists()
+    field_df = pd.read_csv(csv_path)
+    assert len(field_df) == 5
+    cumilla2 = field_df.loc[field_df["Location"] == "Cumilla 2", "pH"].iloc[0]
+    assert cumilla2 == pytest.approx(7.12)
+
+
+def test_pipeline_supports_absolute_error_and_feature_names_out():
+    df = _sample_training_frame(40)
+    features = ["N", "P", "K", "pH", "EC"]
+    pipe = build_soil_om_pipeline(
+        features, n_estimators=20, criterion="absolute_error", random_state=42
+    )
+    pipe.fit(df[features], derive_om_target(df).values)
+    names = pipe.named_steps["feature_engineering"].get_feature_names_out()
+    assert list(names) == ["N", "P", "K", "pH", "EC", "NPK_sum", "N_to_P", "N_to_K", "EC_per_pH"]

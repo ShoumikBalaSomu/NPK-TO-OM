@@ -1,0 +1,10 @@
+image: python:3.11-slim
+
+stages:
+  - test
+
+sqm_pipeline_tests:
+  stage: test
+  script:
+    - pip install --no-cache-dir -r requirements.txt pytest
+    - pytest -v

@@ -1,0 +1,9 @@
+image: python:3.11-slim
+
+pipelines:
+  default:
+    - step:
+        name: SQM Quality & Unit Tests
+        script:
+          - pip install --no-cache-dir -r requirements.txt pytest
+          - pytest -v

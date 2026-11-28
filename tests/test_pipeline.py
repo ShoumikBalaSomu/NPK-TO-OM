@@ -14,8 +14,10 @@ from src.soil_om_pipeline import (
     SoilInteractionEngineer,
     build_soil_om_pipeline,
     derive_om_target,
+    predict_7in1_om,
     predict_om_with_uncertainty,
     standardize_column_names,
+    train_full_secondary_pipeline,
 )
 
 
@@ -115,3 +117,53 @@ def test_pipeline_supports_absolute_error_and_feature_names_out():
     pipe.fit(df[features], derive_om_target(df).values)
     names = pipe.named_steps["feature_engineering"].get_feature_names_out()
     assert list(names) == ["N", "P", "K", "pH", "EC", "NPK_sum", "N_to_P", "N_to_K", "EC_per_pH"]
+
+
+def test_predict_7in1_om_accepts_aliased_columns_dicts_and_csv(tmp_path: Path):
+    df = _sample_training_frame(60)
+    pipe = build_soil_om_pipeline(["N", "P", "K", "pH", "EC"], n_estimators=20, random_state=42)
+    pipe.fit(df[["N", "P", "K", "pH", "EC"]], derive_om_target(df).values)
+
+    # Single 7-in-1 sensor dict with Temperature, Moisture, Salinity, and raw pH=0.12 glitch
+    single = predict_7in1_om(
+        pipe,
+        {
+            "Location": "Cumilla 2 Glitch",
+            "temp": 25.3,
+            "humidity": 100.0,
+            "ec": 0.20,
+            "Salinity": 0.191,
+            "ph_value": 0.12,
+            "nitrogen": 15,
+            "phosphorous": 21,
+            "potassium": 53,
+        },
+    )
+    assert len(single) == 1
+    assert 0.0 <= single["Lower_95%"].iloc[0] <= single["Predicted_%OM"].iloc[0]
+    assert single["Predicted_%OM"].iloc[0] <= single["Upper_95%"].iloc[0]
+
+    # Direct Phase-I 7-in-1 CSV prediction
+    csv_preds = predict_7in1_om(pipe, Path("data/phase1_baseline_npk7in1.csv"))
+    assert len(csv_preds) == 5
+    assert {"Predicted_%OM", "Lower_95%", "Upper_95%"}.issubset(csv_preds.columns)
+
+    # Missing sensor field (EC omitted) still predicts cleanly via pipeline median imputer
+    partial = predict_7in1_om(pipe, {"N": 20, "P": 30, "K": 60, "pH": 7.2})
+    assert np.isfinite(partial["Predicted_%OM"].iloc[0])
+
+
+def test_train_full_secondary_pipeline_refits_on_all_rows(tmp_path: Path):
+    secondary_csv = tmp_path / "secondary.csv"
+    _sample_training_frame(30)[["N", "P", "K", "pH", "EC", "OC"]].to_csv(secondary_csv, index=False)
+    model_path = tmp_path / "rf_full.joblib"
+
+    full_pipe, report = train_full_secondary_pipeline(
+        csv_path=secondary_csv, model_out=model_path, n_iter=1, cv_splits=2, random_state=42
+    )
+    assert report.total_samples == 30
+    assert report.feature_columns == ("N", "P", "K", "pH", "EC")
+    assert model_path.exists()
+    assert isinstance(full_pipe.named_steps["model"], RandomForestRegressor)
+    out = predict_7in1_om(model_path, Path("data/phase1_baseline_npk7in1.csv"))
+    assert len(out) == 5

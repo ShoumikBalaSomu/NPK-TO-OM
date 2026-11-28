@@ -57,11 +57,12 @@ flowchart LR
 ```
 
 Everything happens inside one `sklearn.pipeline.Pipeline` in [`src/soil_om_pipeline.py`](src/soil_om_pipeline.py) and [`soil_om_random_forest_pipeline.ipynb`](soil_om_random_forest_pipeline.ipynb):
-1. **`SoilDomainCleaner`** turns out-of-range sensor glitches (e.g., Cumilla 2's raw `pH = 0.12` display glitch or Kaggle's `pH = 0.90 / 11.15`) into `NaN`.
-2. **`SimpleImputer(strategy="median")`** fills missing values from training folds only.
-3. **`SoilInteractionEngineer`** adds `NPK_sum`, `N_to_P`, `N_to_K`, `EC_per_pH`, plus `EC_x_Moisture` and `Temp_x_Moisture` when moisture/temperature telemetry is available.
-4. **`RobustScaler`** scales heavy-tailed soil readings.
-5. **`RandomForestRegressor`** (the only ML model used) predicts `%OM` with empirical 95% tree-ensemble intervals.
+1. **`SchemaStandardizer`** maps 7-in-1 sensor aliases (`nitrogen`, `temp`, `humidity`, `ph_value`, etc.) to canonical names.
+2. **`SoilDomainCleaner`** turns out-of-range sensor glitches (e.g., Cumilla 2's raw `pH = 0.12` display glitch or Kaggle's `pH = 0.90 / 11.15`) into `NaN`.
+3. **`SimpleImputer(strategy="median")`** fills missing values from training folds only.
+4. **`SoilInteractionEngineer`** adds `NPK_sum`, `N_to_P`, `N_to_K`, `EC_per_pH`, plus `EC_x_Moisture` and `Temp_x_Moisture` when moisture/temperature telemetry is trained.
+5. **`RobustScaler`** scales heavy-tailed soil readings.
+6. **`RandomForestRegressor`** (the only ML model used) is tuned on `80/20` CV, **refit on 100% (`880/880`) of the secondary dataset**, and predicts `%OM` with empirical 95% tree-ensemble intervals.
 
 ---
 
@@ -91,36 +92,39 @@ Trained and evaluated end-to-end in [`soil_om_random_forest_pipeline.ipynb`](soi
 
 ## Phase-I Baseline Samples (`data/phase1_baseline_npk7in1.csv`)
 
-Five no-compost readings captured November 23, 2026 via `ESRC Device - 1` (`iot.websoftbd.net`), with Cumilla 2 verified at `pH = 7.12`:
+Predictions below come from the final `RandomForestRegressor` pipeline refitted on **100% (`880/880`)** of the secondary Kaggle dataset across five no-compost readings captured November 23, 2026 via `ESRC Device - 1` (`iot.websoftbd.net`), with Cumilla 2 verified at `pH = 7.12`:
 
 | Location | Temp (°C) | Moisture (%) | EC | pH | N | P | K | Estimated `%OM` | 95% Interval |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Cumilla** | 24.4 | 100 | 0.396 | 7.11 | 25 | 34 | 86 | `1.154` | `0.499 – 1.845` |
-| **Garden Soil** | 24.8 | 72 | 0.332 | 7.78 | 22 | 30 | 76 | `1.206` | `0.500 – 1.845` |
-| **Uttara Lal** | 25.3 | 41 | 0.200 | 7.60 | 15 | 21 | 53 | `1.258` | `0.500 – 1.845` |
-| **Uttara** | 25.5 | 50 | 0.217 | 7.71 | 16 | 22 | 56 | `1.228` | `0.500 – 1.845` |
-| **Cumilla 2** | 25.3 | 100 | 0.200 | 7.12 | 15 | 21 | 53 | `1.181` | `0.422 – 1.845` |
+| **Cumilla** | 24.4 | 100 | 0.396 | 7.11 | 25 | 34 | 86 | `1.2118` | `0.5000 – 1.8274` |
+| **Garden Soil** | 24.8 | 72 | 0.332 | 7.78 | 22 | 30 | 76 | `1.0778` | `0.3448 – 1.8451` |
+| **Uttara Lal** | 25.3 | 41 | 0.200 | 7.60 | 15 | 21 | 53 | `1.2271` | `0.6008 – 1.8535` |
+| **Uttara** | 25.5 | 50 | 0.217 | 7.71 | 16 | 22 | 56 | `1.1466` | `0.4209 – 1.8451` |
+| **Cumilla 2** | 25.3 | 100 | 0.200 | 7.12 | 15 | 21 | 53 | `1.2033` | `0.3448 – 1.8274` |
 
 ![Phase-I Baseline NPK Profiles and Estimated %OM](docs/assets/phase1_baseline_npk.png)
 
 ---
 
-## Quickstart
+## Quickstart & Predict `%OM` from 7-in-1 Sensor Data
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt pytest ruff jupyter nbconvert
 
+# Train Random Forest on 100% of secondary data & predict on any 7-in-1 CSV
+python -m src.soil_om_pipeline --train --predict-csv data/phase1_baseline_npk7in1.csv
+
+# Or predict from a single 7-in-1 NPK reading
+python -m src.soil_om_pipeline --n 25 --p 34 --k 86 --ph 7.11 --ec 0.396 --temp 24.4 --moisture 100
+
 # Quality gate
 ruff check src tests
 pytest -v
-
-# Re-run the single notebook end-to-end
-jupyter nbconvert --to notebook --execute --inplace soil_om_random_forest_pipeline.ipynb
 ```
 
-Or launch directly on [Google Colab](https://colab.research.google.com/github/ShoumikBalaSomu/NPK-TO-OM/blob/main/soil_om_random_forest_pipeline.ipynb).
+Or launch [Google Colab](https://colab.research.google.com/github/ShoumikBalaSomu/NPK-TO-OM/blob/main/soil_om_random_forest_pipeline.ipynb) and enter your 7-in-1 readings directly in **Section 11**.
 
 ## Repository Layout
 

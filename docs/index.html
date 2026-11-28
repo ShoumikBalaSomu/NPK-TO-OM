@@ -275,8 +275,8 @@
 
   <main>
     <section>
-      <h2>Verified Held-Out Evaluation (Kaggle <code>dataset1.csv</code>, n = 880)</h2>
-      <p class="lead">Target derived via Van Bemmelen conversion (<code>%OM = 1.724 &times; %OC</code>) with zero NaN targets. 5-fold CV selected <code>RandomForestRegressor(criterion="absolute_error", n_estimators=200, max_depth=8, min_samples_leaf=4)</code>.</p>
+      <h2>Verified Held-Out Evaluation &amp; 100% Secondary Refit (<code>n = 880</code>)</h2>
+      <p class="lead">Target derived via Van Bemmelen conversion (<code>%OM = 1.724 &times; %OC</code>) with zero NaN targets. 5-fold CV selected <code>RandomForestRegressor(criterion="absolute_error", n_estimators=200, max_depth=8, min_samples_leaf=4)</code>, then the production pipeline was refitted on all 880 secondary samples.</p>
       <div class="metrics-grid">
         <div class="metric-card">
           <div class="metric-label">Held-Out MAE</div>
@@ -389,11 +389,11 @@ mindmap
             <tr><th>Location</th><th>Temp (&deg;C)</th><th>Moisture (%)</th><th>EC</th><th>pH</th><th>N</th><th>P</th><th>K</th><th>Est. %OM</th><th>95% Interval</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>Cumilla</strong></td><td>24.4</td><td>100</td><td>0.396</td><td>7.11</td><td>25</td><td>34</td><td>86</td><td>1.154</td><td>0.499 – 1.845</td></tr>
-            <tr><td><strong>Garden Soil</strong></td><td>24.8</td><td>72</td><td>0.332</td><td>7.78</td><td>22</td><td>30</td><td>76</td><td>1.206</td><td>0.500 – 1.845</td></tr>
-            <tr><td><strong>Uttara Lal</strong></td><td>25.3</td><td>41</td><td>0.200</td><td>7.60</td><td>15</td><td>21</td><td>53</td><td>1.258</td><td>0.500 – 1.845</td></tr>
-            <tr><td><strong>Uttara</strong></td><td>25.5</td><td>50</td><td>0.217</td><td>7.71</td><td>16</td><td>22</td><td>56</td><td>1.228</td><td>0.500 – 1.845</td></tr>
-            <tr><td><strong>Cumilla 2</strong></td><td>25.3</td><td>100</td><td>0.200</td><td>7.12</td><td>15</td><td>21</td><td>53</td><td>1.181</td><td>0.422 – 1.845</td></tr>
+            <tr><td><strong>Cumilla</strong></td><td>24.4</td><td>100</td><td>0.396</td><td>7.11</td><td>25</td><td>34</td><td>86</td><td>1.2118</td><td>0.5000 – 1.8274</td></tr>
+            <tr><td><strong>Garden Soil</strong></td><td>24.8</td><td>72</td><td>0.332</td><td>7.78</td><td>22</td><td>30</td><td>76</td><td>1.0778</td><td>0.3448 – 1.8451</td></tr>
+            <tr><td><strong>Uttara Lal</strong></td><td>25.3</td><td>41</td><td>0.200</td><td>7.60</td><td>15</td><td>21</td><td>53</td><td>1.2271</td><td>0.6008 – 1.8535</td></tr>
+            <tr><td><strong>Uttara</strong></td><td>25.5</td><td>50</td><td>0.217</td><td>7.71</td><td>16</td><td>22</td><td>56</td><td>1.1466</td><td>0.4209 – 1.8451</td></tr>
+            <tr><td><strong>Cumilla 2</strong></td><td>25.3</td><td>100</td><td>0.200</td><td>7.12</td><td>15</td><td>21</td><td>53</td><td>1.2033</td><td>0.3448 – 1.8274</td></tr>
           </tbody>
         </table>
       </div>

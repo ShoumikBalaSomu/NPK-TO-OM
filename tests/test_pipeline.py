@@ -234,3 +234,10 @@ def test_cli_json_and_missing_file_error_handling(tmp_path: Path, capsys):
 
     rc_err = main(["--model-path", str(model_path), "--predict-csv", str(tmp_path / "nope.csv")])
     assert rc_err == 2
+
+
+def test_cli_help_renders_without_format_error():
+    from src.soil_om_pipeline import _build_cli_parser
+
+    help_text = _build_cli_parser().format_help()
+    assert "%OM" in help_text

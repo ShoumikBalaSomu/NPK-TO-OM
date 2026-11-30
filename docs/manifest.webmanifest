@@ -1,0 +1,9 @@
+{
+  "name": "Soil %OM Analyzer — Random Forest",
+  "short_name": "Soil %OM RF",
+  "description": "Offline-capable RandomForestRegressor Soil Organic Matter (%OM) predictor for 7-in-1 NPK sensors.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f6f8f5",
+  "theme_color": "#1b4332"
+}

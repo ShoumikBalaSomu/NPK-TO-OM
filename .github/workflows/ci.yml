@@ -27,10 +27,10 @@ jobs:
       - name: Lint code with Ruff
         run: ruff check src tests
 
-      - name: Validate single .ipynb, docs assets, and CLI help
+      - name: Validate single .ipynb, web assets, model bundles, and CLI help
         run: |
-          python -c "import json, glob; from pathlib import Path; nbs = glob.glob('**/*.ipynb', recursive=True); assert len(nbs) == 1, nbs; json.load(open(nbs[0])); assert all(Path('docs', f).exists() for f in ('index.html', 'robots.txt', 'sitemap.xml', 'assets/om_distribution_corr.png', 'assets/rf_actual_vs_pred.png', 'assets/phase1_baseline_npk.png'))"
+          python -c "import json, glob; from pathlib import Path; nbs = glob.glob('**/*.ipynb', recursive=True); assert len(nbs) == 1, nbs; json.load(open(nbs[0])); required = ('index.html', 'rf-engine.js', 'app.js', 'sw.js', 'manifest.webmanifest', 'robots.txt', 'sitemap.xml', 'model/manifest.json', 'model/tropical_sensor.json', 'model/available_npk.json', 'model/isda_lab.json', 'assets/om_distribution_corr.png', 'assets/rf_actual_vs_pred.png', 'assets/phase1_baseline_npk.png'); missing = [f for f in required if not Path('docs', f).exists()]; assert not missing, missing"
           python -m src.soil_om_pipeline --help
 
-      - name: Run SQM unit tests (pytest)
+      - name: Run SQM unit tests and JS-Python parity suite (pytest)
         run: pytest -v

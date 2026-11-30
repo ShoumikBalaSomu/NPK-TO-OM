@@ -1,0 +1,69 @@
+{
+  "profiles": [
+    {
+      "profile": "tropical-sensor",
+      "file": "model/tropical_sensor.json",
+      "label": "7-in-1 Sensor \u2014 Tropical Calibration (iSDA Africa)",
+      "description": "Trained on 2,109 real tropical agricultural mineral soils (P, K, pH, EC). Direct unit match for 7-in-1 WiFi NPK probes.",
+      "license": "CC BY 4.0 (iSDA Africa / AfSIS)",
+      "total_samples": 2109,
+      "feature_columns": [
+        "P",
+        "K",
+        "pH",
+        "EC"
+      ],
+      "test_mae": 0.4247,
+      "test_rmse": 0.5931,
+      "test_r2": 0.3884,
+      "pi95_coverage": 86.02,
+      "baseline_median_mae": 0.5634,
+      "baseline_median_rmse": 0.7836,
+      "size_kb": 2379.5
+    },
+    {
+      "profile": "available-npk",
+      "file": "model/available_npk.json",
+      "label": "7-in-1 Sensor \u2014 South Asia Available-NPK (Kaggle India)",
+      "description": "Trained on 880 Indian soil fertility records (Available N, P, K, pH, EC).",
+      "license": "Kaggle Soil Fertility Dataset",
+      "total_samples": 880,
+      "feature_columns": [
+        "N",
+        "P",
+        "K",
+        "pH",
+        "EC"
+      ],
+      "test_mae": 0.3897,
+      "test_rmse": 0.4782,
+      "test_r2": 0.017,
+      "pi95_coverage": 83.52,
+      "baseline_median_mae": 0.3966,
+      "baseline_median_rmse": 0.4826,
+      "size_kb": 600.7
+    },
+    {
+      "profile": "isda-lab",
+      "file": "model/isda_lab.json",
+      "label": "Laboratory Assay \u2014 Total Nitrogen + P/K/pH/EC (iSDA Africa)",
+      "description": "Trained on 49,179 real mineral soils with laboratory Total N (g/kg), P, K, pH, and EC.",
+      "license": "CC BY 4.0 (iSDA Africa / AfSIS)",
+      "total_samples": 49179,
+      "feature_columns": [
+        "N_total",
+        "P",
+        "K",
+        "pH",
+        "EC"
+      ],
+      "test_mae": 0.2704,
+      "test_rmse": 0.4034,
+      "test_r2": 0.941,
+      "pi95_coverage": 69.48,
+      "baseline_median_mae": 1.0487,
+      "baseline_median_rmse": 1.7231,
+      "size_kb": 2037.9
+    }
+  ]
+}

@@ -2,8 +2,9 @@
 
 Uses strictly RandomForestRegressor with domain-aware scikit-learn schema
 normalization, sensor bounds cleaning, median imputation, interaction feature
-engineering, and robust scaling. Supports training on 100% of secondary Kaggle
-data, model manifest provenance, and predicting %OM from any 7-in-1 NPK input.
+engineering, and robust scaling. Supports multi-profile secondary training
+(Kaggle Available-NPK, iSDA Tropical P/K/pH/EC, iSDA Lab Total-N), local
+user calibration CSVs, and 7-in-1 NPK sensor %OM inference.
 """
 
 from __future__ import annotations
@@ -38,10 +39,13 @@ from sklearn.preprocessing import RobustScaler
 VAN_BEMMELEN_FACTOR: float = 1.724
 
 KAGGLE_DATASET_SLUG: str = "rahuljaiswalonkaggle/soil-fertility-dataset"
+ISDA_DATASET_SLUG: str = "agungpambudi/africa-soil-mapping-isdasoil-exploration"
 DEFAULT_SECONDARY_CSV: Path = Path("data/dataset1.csv")
+DEFAULT_ISDA_CSV: Path = Path("data/isda_africa_soil.csv")
 DEFAULT_MODEL_PATH: Path = Path("models/soil_om_rf_pipeline.joblib")
 CANDIDATE_SENSOR_COLS: tuple[str, ...] = (
     "N",
+    "N_total",
     "P",
     "K",
     "pH",
@@ -53,6 +57,7 @@ CANDIDATE_SENSOR_COLS: tuple[str, ...] = (
 # Physical validity bounds for 7-in-1 soil sensors & lab chemistry
 DEFAULT_BOUNDS: dict[str, tuple[float, float]] = {
     "N": (0.0, 2000.0),
+    "N_total": (0.0, 60.0),
     "P": (0.0, 1000.0),
     "K": (0.0, 3000.0),
     "pH": (3.0, 10.5),
@@ -61,17 +66,22 @@ DEFAULT_BOUNDS: dict[str, tuple[float, float]] = {
     "Moisture": (0.0, 100.0),
 }
 
-# Column alias map so both Kaggle dataset1.csv and 7-in-1 WiFi NPK exports work seamlessly
+# Column alias map so Kaggle, iSDA, and 7-in-1 WiFi NPK exports work seamlessly
 COLUMN_ALIASES: dict[str, str] = {
     "n": "N",
     "nitrogen": "N",
+    "n_total": "N_total",
+    "nitrogen_total": "N_total",
     "p": "P",
     "phosphorus": "P",
     "phosphorous": "P",
+    "phosphorus_extractable": "P",
     "k": "K",
     "potassium": "K",
+    "potassium_extractable": "K",
     "ph": "pH",
     "ph_value": "pH",
+    "ph_h2o": "pH",
     "ec": "EC",
     "electrical_conductivity": "EC",
     "temp": "Temperature",
@@ -97,15 +107,64 @@ def compute_file_sha256(path: Path | str) -> str:
     return digest.hexdigest()
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    """Write text atomically using a temporary file and os.replace."""
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write text atomically with world-readable 0644 permissions."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         "w", dir=path.parent, delete=False, encoding="utf-8"
     ) as tmp:
         tmp.write(text)
         tmp_path = Path(tmp.name)
+    os.chmod(tmp_path, 0o644)
     os.replace(tmp_path, path)
+
+
+def classify_soil_om(om_pct: float) -> dict[str, str]:
+    """Classify %OM into standard tropical/subtropical agronomic health bands."""
+    if om_pct < 1.0:
+        return {
+            "grade": "Very Low",
+            "summary": (
+                "Severely organic-matter depleted; prioritize compost or biochar incorporation."
+            ),
+        }
+    if om_pct < 1.7:
+        return {
+            "grade": "Low",
+            "summary": "Below optimal fertility; apply compost and retain crop residues.",
+        }
+    if om_pct < 3.4:
+        return {
+            "grade": "Medium",
+            "summary": "Moderate mineral-soil organic matter; maintain organic amendments.",
+        }
+    return {
+        "grade": "High",
+        "summary": "Rich soil organic matter supporting strong moisture and nutrient retention.",
+    }
+
+
+def audit_sensor_glitches(
+    row: Mapping[str, Any], bounds: dict[str, tuple[float, float]] = DEFAULT_BOUNDS
+) -> list[str]:
+    """Return human-readable warnings for sensor fields outside physical bounds."""
+    warnings: list[str] = []
+    frame = standardize_column_names(pd.DataFrame([dict(row)]))
+    for col in frame.columns:
+        if col not in bounds:
+            continue
+        raw_val = frame[col].iloc[0]
+        if pd.isna(raw_val):
+            continue
+        num = pd.to_numeric(raw_val, errors="coerce")
+        lo, hi = bounds[col]
+        if pd.isna(num):
+            warnings.append(f"{col} ({raw_val!r}) is non-numeric; will impute with median.")
+        elif num < lo or num > hi:
+            warnings.append(
+                f"{col}={float(num):.3g} outside [{lo}, {hi}]; flagged as sensor glitch."
+            )
+    return warnings
 
 
 def standardize_column_names(df: pd.DataFrame) -> pd.DataFrame:
@@ -214,12 +273,14 @@ class SoilDomainCleaner(OneToOneFeatureMixin, BaseEstimator, TransformerMixin):
 class SoilInteractionEngineer(BaseEstimator, TransformerMixin):
     """Creates domain-grounded soil nutrient ratios and sensor interaction features.
 
-    Supports both 5-feature Kaggle soil chemistry datasets (N, P, K, pH, EC) and full
-    7-in-1 WiFi NPK sensor streams (adding Temperature and Moisture interactions).
+    Supports Kaggle Available-NPK (N, P, K, pH, EC), iSDA tropical sensors
+    (P, K, pH, EC), iSDA laboratory Total-N assays (N_total, P, K, pH, EC),
+    and 7-in-1 WiFi NPK sensor streams (Temperature, Moisture).
     """
 
-    def __init__(self, eps: float = 1e-3):
+    def __init__(self, eps: float = 1e-3, include_extended: bool = False):
         self.eps = eps
+        self.include_extended = include_extended
 
     def fit(self, X: pd.DataFrame, y=None):
         self.n_features_in_ = X.shape[1]
@@ -251,11 +312,24 @@ class SoilInteractionEngineer(BaseEstimator, TransformerMixin):
             df["N_to_K"] = df["N"] / (df["K"].abs() + self.eps)
         if {"EC", "pH"}.issubset(df.columns):
             df["EC_per_pH"] = df["EC"] / (df["pH"].abs() + self.eps)
-        # 7-in-1 physical interactions: apparent EC shifts with water content
         if {"EC", "Moisture"}.issubset(df.columns):
             df["EC_x_Moisture"] = df["EC"] * df["Moisture"]
         if {"Temperature", "Moisture"}.issubset(df.columns):
             df["Temp_x_Moisture"] = df["Temperature"] * df["Moisture"]
+
+        if self.include_extended:
+            if {"P", "K"}.issubset(df.columns):
+                df["P_to_K"] = df["P"] / (df["K"].abs() + self.eps)
+            if {"EC", "K"}.issubset(df.columns):
+                df["EC_x_K"] = df["EC"] * df["K"]
+            if {"N_total", "P"}.issubset(df.columns):
+                df["N_total_to_P"] = (df["N_total"] * 1000.0) / (df["P"].abs() + self.eps)
+            if {"N_total", "K"}.issubset(df.columns):
+                df["N_total_to_K"] = (df["N_total"] * 1000.0) / (df["K"].abs() + self.eps)
+            for col in ("P", "K", "EC"):
+                if col in df.columns:
+                    df[f"log_{col}"] = np.log1p(np.clip(df[col].to_numpy(dtype=float), 0.0, None))
+
         self.feature_names_out_ = list(df.columns)
         return df
 
@@ -266,6 +340,8 @@ def build_soil_om_pipeline(
     criterion: str = "squared_error",
     max_depth: int | None = None,
     min_samples_leaf: int = 2,
+    max_features: str | float = "sqrt",
+    include_extended: bool = False,
     random_state: int = 42,
 ) -> Pipeline:
     """Build the complete scikit-learn cleaning, preprocessing, and Random Forest Pipeline."""
@@ -289,7 +365,7 @@ def build_soil_om_pipeline(
         steps=[
             ("standardize", SchemaStandardizer()),
             ("clean_and_impute", column_stage),
-            ("feature_engineering", SoilInteractionEngineer()),
+            ("feature_engineering", SoilInteractionEngineer(include_extended=include_extended)),
             ("scaler", RobustScaler()),
             (
                 "model",
@@ -298,7 +374,7 @@ def build_soil_om_pipeline(
                     criterion=criterion,
                     max_depth=max_depth,
                     min_samples_leaf=min_samples_leaf,
-                    max_features="sqrt",
+                    max_features=max_features,
                     random_state=random_state,
                     n_jobs=-1,
                 ),
@@ -347,8 +423,56 @@ def load_secondary_dataset(csv_path: Path | str = DEFAULT_SECONDARY_CSV) -> pd.D
     if not csv_files:
         raise FileNotFoundError(f"No CSV file found inside {download_dir}")
     df = pd.read_csv(csv_files[0])
-    _atomic_write_text(local_path, df.to_csv(index=False))
+    atomic_write_text(local_path, df.to_csv(index=False))
     return df
+
+
+def load_isda_africa_dataset(
+    mode: str = "tropical-sensor",
+    csv_path: Path | str = DEFAULT_ISDA_CSV,
+) -> pd.DataFrame:
+    """Load CC BY 4.0 iSDA Africa soil chemistry data and convert g/kg OC -> %OM."""
+    local_path = Path(csv_path)
+    if local_path.exists():
+        raw = pd.read_csv(local_path, sep="|")
+    else:
+        import kagglehub
+
+        dl_dir = Path(kagglehub.dataset_download(ISDA_DATASET_SLUG))
+        matches = list(dl_dir.rglob("iSDA-Africa-soil-analysis.csv"))
+        if not matches:
+            raise FileNotFoundError(f"iSDA-Africa-soil-analysis.csv not found in {dl_dir}")
+        raw = pd.read_csv(matches[0], sep="|")
+
+    cols = [
+        "nitrogen_total",
+        "phosphorus_extractable",
+        "potassium_extractable",
+        "ph",
+        "electrical_conductivity",
+        "carbon_organic",
+    ]
+    df = raw[cols].rename(
+        columns={
+            "nitrogen_total": "N_total",
+            "phosphorus_extractable": "P",
+            "potassium_extractable": "K",
+            "ph": "pH",
+            "electrical_conductivity": "EC",
+        }
+    )
+    df = df.dropna(subset=["carbon_organic"]).copy()
+    # iSDA carbon_organic is reported in g/kg -> %OC = g/kg * 0.1 -> %OM = %OC * 1.724
+    df["OM"] = pd.to_numeric(df["carbon_organic"], errors="coerce") * 0.1 * VAN_BEMMELEN_FACTOR
+    df = df[df["OM"].between(0.0, 15.0)].drop(columns=["carbon_organic"]).reset_index(drop=True)
+
+    if mode == "tropical-sensor":
+        return df.dropna(subset=["P", "K", "pH", "EC"]).drop(columns=["N_total"]).reset_index(
+            drop=True
+        )
+    if mode == "isda-lab":
+        return df.dropna(subset=["N_total"]).reset_index(drop=True)
+    raise ValueError(f"Unsupported iSDA mode: {mode!r}")
 
 
 @dataclass(frozen=True)
@@ -383,42 +507,27 @@ def _measure_single_latency_ms(pipeline: Pipeline, sample: pd.DataFrame) -> floa
     return float((time.perf_counter() - t0) / iters * 1000.0)
 
 
-def train_full_secondary_pipeline(
-    csv_path: Path | str = DEFAULT_SECONDARY_CSV,
-    model_out: Path | str | None = DEFAULT_MODEL_PATH,
-    n_iter: int = 20,
-    cv_splits: int = 5,
-    random_state: int = 42,
+def _fit_evaluate_and_refit(
+    df: pd.DataFrame,
+    feature_cols: tuple[str, ...],
+    param_distributions: dict[str, list[Any]],
+    include_extended: bool,
+    dataset_sha: str | None,
+    model_out: Path | str | None,
+    n_iter: int,
+    cv_splits: int,
+    random_state: int,
 ) -> tuple[Pipeline, SecondaryTrainingReport]:
-    """Evaluate via CV + 80/20 split, then refit RandomForest on 100% of secondary data."""
-    source_path = Path(csv_path)
-    raw_df = load_secondary_dataset(source_path)
-    dataset_sha = compute_file_sha256(source_path) if source_path.exists() else None
-
-    df = standardize_column_names(raw_df)
-    df["OM"] = derive_om_target(df)
-    df = df.dropna(subset=["OM"]).reset_index(drop=True)
-
-    feature_cols = tuple(c for c in CANDIDATE_SENSOR_COLS if c in df.columns)
-    if not feature_cols:
-        raise ValueError("Secondary dataset does not contain any supported NPK/sensor columns.")
-
+    """Run leak-free CV tuning, held-out evaluation, 100% refit, and artifact save."""
     X = df[list(feature_cols)]
     y = df["OM"].values
-
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.20, random_state=random_state
     )
 
-    base_pipeline = build_soil_om_pipeline(feature_cols, random_state=random_state)
-    param_distributions = {
-        "model__criterion": ["squared_error", "absolute_error"],
-        "model__n_estimators": [200, 300, 500],
-        "model__max_depth": [None, 8, 12, 18],
-        "model__min_samples_split": [2, 5, 10],
-        "model__min_samples_leaf": [1, 2, 4],
-        "model__max_features": ["sqrt", "log2", 0.8],
-    }
+    base_pipeline = build_soil_om_pipeline(
+        feature_cols, include_extended=include_extended, random_state=random_state
+    )
     cv = KFold(n_splits=cv_splits, shuffle=True, random_state=random_state)
     search = RandomizedSearchCV(
         estimator=base_pipeline,
@@ -434,12 +543,10 @@ def train_full_secondary_pipeline(
 
     eval_pipe = search.best_estimator_
     eval_pred = predict_om_with_uncertainty(eval_pipe, X_test)
-
     median_baseline = np.full_like(y_test, float(np.median(y_train)))
     baseline_mae = float(mean_absolute_error(y_test, median_baseline))
     baseline_rmse = float(np.sqrt(mean_squared_error(y_test, median_baseline)))
 
-    # Refit the winning RandomForestRegressor pipeline on 100% of secondary data
     full_pipeline: Pipeline = clone(eval_pipe)
     full_pipeline.fit(X, y)
     latency_ms = _measure_single_latency_ms(full_pipeline, X.iloc[:1])
@@ -478,12 +585,116 @@ def train_full_secondary_pipeline(
         manifest_payload = asdict(report)
         manifest_payload["feature_columns"] = list(report.feature_columns)
         manifest_payload["model_path"] = str(saved_path)
-        _atomic_write_text(
+        atomic_write_text(
             saved_path.with_suffix(".manifest.json"),
             json.dumps(manifest_payload, indent=2) + "\n",
         )
 
     return full_pipeline, report
+
+
+def train_full_secondary_pipeline(
+    csv_path: Path | str = DEFAULT_SECONDARY_CSV,
+    model_out: Path | str | None = DEFAULT_MODEL_PATH,
+    n_iter: int = 20,
+    cv_splits: int = 5,
+    include_extended: bool = False,
+    random_state: int = 42,
+) -> tuple[Pipeline, SecondaryTrainingReport]:
+    """Evaluate via CV + 80/20 split, then refit RandomForest on 100% of secondary data."""
+    source_path = Path(csv_path)
+    raw_df = load_secondary_dataset(source_path)
+    dataset_sha = compute_file_sha256(source_path) if source_path.exists() else None
+
+    df = standardize_column_names(raw_df)
+    df["OM"] = derive_om_target(df)
+    df = df.dropna(subset=["OM"]).reset_index(drop=True)
+
+    feature_cols = tuple(c for c in CANDIDATE_SENSOR_COLS if c in df.columns)
+    if not feature_cols:
+        raise ValueError("Secondary dataset does not contain any supported NPK/sensor columns.")
+
+    param_distributions = {
+        "model__criterion": ["squared_error", "absolute_error"],
+        "model__n_estimators": [200, 300, 500],
+        "model__max_depth": [None, 8, 12, 18],
+        "model__min_samples_split": [2, 5, 10],
+        "model__min_samples_leaf": [1, 2, 4],
+        "model__max_features": ["sqrt", "log2", 0.8],
+    }
+    return _fit_evaluate_and_refit(
+        df=df,
+        feature_cols=feature_cols,
+        param_distributions=param_distributions,
+        include_extended=include_extended,
+        dataset_sha=dataset_sha,
+        model_out=model_out,
+        n_iter=n_iter,
+        cv_splits=cv_splits,
+        random_state=random_state,
+    )
+
+
+def train_profile(
+    profile: str = "available-npk",
+    model_out: Path | str | None = DEFAULT_MODEL_PATH,
+    n_iter: int = 12,
+    cv_splits: int = 5,
+    random_state: int = 42,
+) -> tuple[Pipeline, SecondaryTrainingReport]:
+    """Train and refit one of the supported soil datasets on 100% of its samples."""
+    if profile == "available-npk":
+        return train_full_secondary_pipeline(
+            csv_path=DEFAULT_SECONDARY_CSV,
+            model_out=model_out,
+            n_iter=n_iter if n_iter != 12 else 20,
+            cv_splits=cv_splits,
+            include_extended=False,
+            random_state=random_state,
+        )
+    if profile == "tropical-sensor":
+        df = load_isda_africa_dataset(mode="tropical-sensor")
+        params = {
+            "model__criterion": ["absolute_error", "squared_error"],
+            "model__n_estimators": [120, 150],
+            "model__max_depth": [10, 12],
+            "model__min_samples_leaf": [2, 3, 4],
+            "model__max_features": ["sqrt", 0.8],
+        }
+        return _fit_evaluate_and_refit(
+            df=df,
+            feature_cols=("P", "K", "pH", "EC"),
+            param_distributions=params,
+            include_extended=True,
+            dataset_sha=None,
+            model_out=model_out,
+            n_iter=min(n_iter, 8),
+            cv_splits=cv_splits,
+            random_state=random_state,
+        )
+    if profile == "isda-lab":
+        df = load_isda_africa_dataset(mode="isda-lab")
+        params = {
+            "model__criterion": ["squared_error"],
+            "model__n_estimators": [100],
+            "model__max_depth": [9],
+            "model__min_samples_leaf": [4, 6],
+            "model__max_features": ["sqrt"],
+        }
+        return _fit_evaluate_and_refit(
+            df=df,
+            feature_cols=("N_total", "P", "K", "pH", "EC"),
+            param_distributions=params,
+            include_extended=True,
+            dataset_sha=None,
+            model_out=model_out,
+            n_iter=min(n_iter, 2),
+            cv_splits=cv_splits,
+            random_state=random_state,
+        )
+    raise ValueError(
+        f"Unknown profile {profile!r}. Choose 'available-npk', 'tropical-sensor', or 'isda-lab'."
+    )
 
 
 def _coerce_sensor_dataframe(
@@ -509,6 +720,7 @@ def _coerce_sensor_dataframe(
 def predict_7in1_om(
     model_or_path: Pipeline | Path | str,
     sensor_data: Mapping[str, Any] | Sequence[Mapping[str, Any]] | pd.DataFrame | Path | str,
+    include_interpretation: bool = False,
 ) -> pd.DataFrame:
     """Predict %OM and 95% tree intervals from any 7-in-1 NPK sensor reading or CSV."""
     if isinstance(model_or_path, (str, Path)):
@@ -538,6 +750,11 @@ def predict_7in1_om(
     output["Predicted_%OM"] = np.round(preds.om_pred, 4)
     output["Lower_95%"] = np.round(preds.lower_95, 4)
     output["Upper_95%"] = np.round(preds.upper_95, 4)
+    if include_interpretation:
+        output["OM_Grade"] = [classify_soil_om(float(v))["grade"] for v in preds.om_pred]
+        output["Glitch_Warnings"] = [
+            "; ".join(audit_sensor_glitches(row)) for row in raw_frame.to_dict(orient="records")
+        ]
     return output
 
 
@@ -549,14 +766,25 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         )
     )
     parser.add_argument("--train", action="store_true", help="Train on 100%% of secondary data.")
+    parser.add_argument(
+        "--profile",
+        choices=["available-npk", "tropical-sensor", "isda-lab"],
+        default="available-npk",
+        help="Training dataset profile (default: available-npk).",
+    )
+    parser.add_argument(
+        "--calibrate-csv",
+        help="Train a site-calibrated RandomForest model on your local 7-in-1 + lab %%OC/%%OM CSV.",
+    )
     parser.add_argument("--secondary-csv", default=str(DEFAULT_SECONDARY_CSV))
     parser.add_argument("--model-path", default=str(DEFAULT_MODEL_PATH))
+    parser.add_argument("--export-web-json", help="Export fitted pipeline to compact browser JSON.")
     parser.add_argument("--n-iter", type=int, default=20, help="RandomizedSearchCV iterations.")
     parser.add_argument("--cv-splits", type=int, default=5, help="Cross-validation folds.")
     parser.add_argument("--predict-csv", help="Predict %%OM for all rows in a 7-in-1 sensor CSV.")
     parser.add_argument("--out-csv", help="Optional path to write predictions atomically as CSV.")
     parser.add_argument("--json", action="store_true", help="Print predictions as JSON.")
-    parser.add_argument("--n", type=float, help="Nitrogen (mg/kg)")
+    parser.add_argument("--n", type=float, help="Nitrogen (mg/kg available or g/kg Total-N)")
     parser.add_argument("--p", type=float, help="Phosphorus (mg/kg)")
     parser.add_argument("--k", type=float, help="Potassium (mg/kg)")
     parser.add_argument("--ph", type=float, help="Soil pH")
@@ -568,7 +796,7 @@ def _build_cli_parser() -> argparse.ArgumentParser:
 
 def _emit_predictions(result: pd.DataFrame, as_json: bool, out_csv: str | None) -> None:
     if out_csv:
-        _atomic_write_text(Path(out_csv), result.to_csv(index=False))
+        atomic_write_text(Path(out_csv), result.to_csv(index=False))
     if as_json:
         print(result.to_json(orient="records", indent=2))
     else:
@@ -576,53 +804,91 @@ def _emit_predictions(result: pd.DataFrame, as_json: bool, out_csv: str | None) 
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint for training on full secondary data and predicting 7-in-1 %OM."""
+    """CLI entrypoint for training on full secondary/local data and predicting 7-in-1 %OM."""
     parser = _build_cli_parser()
     args = parser.parse_args(argv)
     model_path = Path(args.model_path)
+    report: SecondaryTrainingReport | None = None
 
     try:
-        if args.train or not model_path.exists():
+        if args.calibrate_csv:
+            cal_path = Path(args.calibrate_csv)
+            if not cal_path.exists():
+                raise FileNotFoundError(f"Calibration CSV not found: {cal_path}")
             pipeline, report = train_full_secondary_pipeline(
-                csv_path=args.secondary_csv,
+                csv_path=cal_path,
                 model_out=model_path,
                 n_iter=args.n_iter,
                 cv_splits=args.cv_splits,
+                include_extended=True,
             )
-            if not args.json:
-                print(
-                    f"Trained RandomForestRegressor on 100% of secondary data "
-                    f"({report.total_samples} samples, features={list(report.feature_columns)})."
+        elif args.train or not model_path.exists():
+            if args.profile == "available-npk":
+                pipeline, report = train_full_secondary_pipeline(
+                    csv_path=args.secondary_csv,
+                    model_out=model_path,
+                    n_iter=args.n_iter,
+                    cv_splits=args.cv_splits,
                 )
-                print(
-                    f"Held-out metrics -> MAE={report.test_mae:.4f}, "
-                    f"RMSE={report.test_rmse:.4f}, R2={report.test_r2:.4f}, "
-                    f"95% PI Cov={report.pi95_coverage:.2f}% "
-                    f"(beats median baseline MAE={report.baseline_median_mae:.4f})"
+            else:
+                pipeline, report = train_profile(
+                    profile=args.profile,
+                    model_out=model_path,
+                    n_iter=args.n_iter,
+                    cv_splits=args.cv_splits,
                 )
         else:
             pipeline = joblib.load(model_path)
 
+        if report is not None and not args.json:
+            print(
+                f"Trained RandomForestRegressor on 100% of dataset "
+                f"({report.total_samples} samples, features={list(report.feature_columns)})."
+            )
+            print(
+                f"Held-out metrics -> MAE={report.test_mae:.4f}, "
+                f"RMSE={report.test_rmse:.4f}, R2={report.test_r2:.4f}, "
+                f"95% PI Cov={report.pi95_coverage:.2f}% "
+                f"(beats median baseline MAE={report.baseline_median_mae:.4f})"
+            )
+
+        if args.export_web_json and report is not None:
+            from src.rf_web_export import export_pipeline_to_json
+
+            export_pipeline_to_json(
+                pipeline,
+                args.export_web_json,
+                profile_meta={
+                    "profile": args.profile,
+                    "metrics": asdict(report) | {
+                        "feature_columns": list(report.feature_columns),
+                        "model_path": str(report.model_path or ""),
+                    },
+                },
+            )
+
         if args.predict_csv:
-            result = predict_7in1_om(pipeline, args.predict_csv)
+            result = predict_7in1_om(pipeline, args.predict_csv, include_interpretation=True)
             _emit_predictions(result, as_json=args.json, out_csv=args.out_csv)
             return 0
 
-        if all(v is not None for v in (args.n, args.p, args.k, args.ph, args.ec)):
-            sample = {
-                "N": args.n,
-                "P": args.p,
-                "K": args.k,
-                "pH": args.ph,
-                "EC": args.ec,
+        if any(v is not None for v in (args.n, args.p, args.k, args.ph, args.ec)):
+            n_total_val = args.n if (args.profile == "isda-lab" and args.n is not None) else np.nan
+            sample: dict[str, Any] = {
+                "N": args.n if args.n is not None else np.nan,
+                "N_total": n_total_val,
+                "P": args.p if args.p is not None else np.nan,
+                "K": args.k if args.k is not None else np.nan,
+                "pH": args.ph if args.ph is not None else np.nan,
+                "EC": args.ec if args.ec is not None else np.nan,
                 "Temperature": args.temp,
                 "Moisture": args.moisture,
             }
-            result = predict_7in1_om(pipeline, sample)
+            result = predict_7in1_om(pipeline, sample, include_interpretation=True)
             _emit_predictions(result, as_json=args.json, out_csv=args.out_csv)
             return 0
 
-        if not args.train:
+        if not args.train and not args.calibrate_csv:
             parser.print_help()
         return 0
     except (FileNotFoundError, ValueError, TypeError) as exc:

@@ -241,3 +241,128 @@ def test_cli_help_renders_without_format_error():
 
     help_text = _build_cli_parser().format_help()
     assert "%OM" in help_text
+
+
+def test_extended_interactions_and_soil_om_classification():
+    from src.soil_om_pipeline import audit_sensor_glitches, classify_soil_om
+
+    df = _sample_training_frame(40)
+    cols = ["N", "P", "K", "pH", "EC"]
+    pipe = build_soil_om_pipeline(
+        cols, n_estimators=15, include_extended=True, random_state=42
+    )
+    pipe.fit(df[cols], derive_om_target(df).values)
+    names = list(pipe.named_steps["feature_engineering"].get_feature_names_out())
+    for expected in ("P_to_K", "EC_x_K", "log_P", "log_K", "log_EC"):
+        assert expected in names
+
+    assert classify_soil_om(0.85)["grade"] == "Very Low"
+    assert classify_soil_om(1.35)["grade"] == "Low"
+    assert classify_soil_om(2.40)["grade"] == "Medium"
+    assert classify_soil_om(4.10)["grade"] == "High"
+
+    glitches = audit_sensor_glitches({"N": -2, "pH": 0.12, "EC": 0.4})
+    assert any("pH" in g for g in glitches)
+    assert any("N" in g for g in glitches)
+
+
+def test_web_export_and_js_engine_match_sklearn_exact(tmp_path: Path):
+    import json
+    import shutil
+    import subprocess
+
+    from src.rf_web_export import export_pipeline_to_json
+
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("Node.js not installed")
+
+    df = _sample_training_frame(60)
+    cols = ["P", "K", "pH", "EC"]
+    pipe = build_soil_om_pipeline(
+        cols, n_estimators=25, max_depth=8, include_extended=True, random_state=42
+    )
+    pipe.fit(df[cols], derive_om_target(df).values)
+
+    bundle_path = tmp_path / "tropical_test.json"
+    export_pipeline_to_json(
+        pipe,
+        bundle_path,
+        profile_meta={"profile": "tropical-test", "metrics": {"r2": 0.42}},
+    )
+    assert bundle_path.exists()
+
+    test_rows = [
+        {"Location": "Cumilla", "P": 34, "K": 86, "pH": 7.11, "EC": 0.396},
+        {"Location": "Glitch", "P": 21, "K": 53, "pH": 0.12, "EC": None},
+    ]
+    py_out = predict_7in1_om(pipe, test_rows)
+
+    js_script = (
+        "import fs from 'node:fs';\n"
+        "import { predictWithForestBundle } from './docs/rf-engine.js';\n"
+        f"const bundle = JSON.parse(fs.readFileSync({json.dumps(str(bundle_path))}, 'utf8'));\n"
+        f"const rows = {json.dumps(test_rows)};\n"
+        "console.log(JSON.stringify(predictWithForestBundle(bundle, rows)));\n"
+    )
+    proc = subprocess.run(
+        [node_bin, "--input-type=module", "-e", js_script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    js_out = json.loads(proc.stdout)
+    assert len(js_out) == 2
+    np.testing.assert_allclose(
+        [r["predicted_om"] for r in js_out], py_out["Predicted_%OM"].to_numpy(), atol=1e-3
+    )
+    np.testing.assert_allclose(
+        [r["lower_95"] for r in js_out], py_out["Lower_95%"].to_numpy(), atol=1e-3
+    )
+    np.testing.assert_allclose(
+        [r["upper_95"] for r in js_out], py_out["Upper_95%"].to_numpy(), atol=1e-3
+    )
+    assert any("pH" in g for g in js_out[1]["glitches"])
+
+
+def test_cli_calibrate_csv_trains_custom_7in1_model(tmp_path: Path, capsys):
+    from src.soil_om_pipeline import main
+
+    local_lab = tmp_path / "local_lab.csv"
+    _sample_training_frame(35).to_csv(local_lab, index=False)
+    model_path = tmp_path / "calibrated.joblib"
+
+    rc = main(
+        [
+            "--calibrate-csv",
+            str(local_lab),
+            "--model-path",
+            str(model_path),
+            "--n-iter",
+            "1",
+            "--cv-splits",
+            "2",
+            "--n",
+            "25",
+            "--p",
+            "34",
+            "--k",
+            "86",
+            "--ph",
+            "7.11",
+            "--ec",
+            "0.396",
+            "--temp",
+            "24.4",
+            "--moisture",
+            "100",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    assert model_path.exists()
+    import json
+
+    manifest = json.loads(model_path.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+    assert "Temperature" in manifest["feature_columns"]
+    assert "Moisture" in manifest["feature_columns"]

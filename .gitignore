@@ -8,5 +8,6 @@ venv/
 models/*.joblib
 models/*.manifest.json
 data/dataset1.csv
+data/isda_africa_soil.csv
 .DS_Store
 Thumbs.db

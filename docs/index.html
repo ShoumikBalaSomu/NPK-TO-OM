@@ -4,6 +4,32 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Soil %OM Prediction — 7-in-1 NPK &amp; Random Forest</title>
+  <meta name="description" content="Leak-free scikit-learn RandomForestRegressor pipeline predicting Soil Organic Matter (%OM) from 7-in-1 NPK sensor readings with 95% tree intervals." />
+  <link rel="canonical" href="https://shoumikbalasomu.github.io/NPK-TO-OM/" />
+  <meta property="og:title" content="Soil %OM Prediction — 7-in-1 NPK &amp; Random Forest" />
+  <meta property="og:description" content="End-to-end scikit-learn RandomForestRegressor pipeline trained on 100% of Kaggle secondary soil data for 7-in-1 NPK sensor %OM estimation." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://shoumikbalasomu.github.io/NPK-TO-OM/" />
+  <meta property="og:image" content="https://shoumikbalasomu.github.io/NPK-TO-OM/assets/rf_actual_vs_pred.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Soil %OM Prediction — 7-in-1 NPK &amp; Random Forest" />
+  <meta name="twitter:description" content="RandomForestRegressor pipeline with sensor glitch cleaning, median imputation, and 95% intervals for 7-in-1 NPK telemetry." />
+  <meta name="twitter:image" content="https://shoumikbalasomu.github.io/NPK-TO-OM/assets/rf_actual_vs_pred.png" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareSourceCode",
+    "name": "NPK-TO-OM: Soil Organic Matter (%OM) Random Forest Pipeline",
+    "codeRepository": "https://github.com/ShoumikBalaSomu/NPK-TO-OM",
+    "programmingLanguage": "Python",
+    "runtimePlatform": "scikit-learn",
+    "license": "https://opensource.org/licenses/MIT",
+    "author": [
+      { "@type": "Person", "name": "Shoumik Bala Somu" },
+      { "@type": "Person", "name": "Abubakkar Siddik" }
+    ]
+  }
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
@@ -26,6 +52,24 @@
       background: var(--bg);
       color: var(--text);
       line-height: 1.65;
+    }
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0.75rem;
+      z-index: 100;
+      background: #ffffff;
+      color: var(--primary);
+      padding: 0.65rem 1rem;
+      border: 2px solid var(--primary);
+      border-radius: 8px;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    .skip-link:focus {
+      left: 0.75rem;
+      outline: 3px solid #95d5b2;
+      outline-offset: 2px;
     }
     header {
       background: linear-gradient(155deg, #122c21 0%, #1b4332 55%, #1e3a5f 100%);
@@ -83,7 +127,7 @@
       transition: transform 0.15s ease, filter 0.15s ease;
     }
     .btn:hover { transform: translateY(-1px); filter: brightness(1.04); }
-    .btn:focus-visible, .mirror-link:focus-visible {
+    .btn:focus-visible, .mirror-link:focus-visible, .table-wrap:focus-visible {
       outline: 3px solid #95d5b2;
       outline-offset: 2px;
     }
@@ -208,12 +252,7 @@
       font-size: 0.86rem;
       color: var(--muted);
     }
-    .table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
-    @media (max-width: 640px) {
-      header { padding: 2.5rem 1rem 2.2rem; }
-      main { padding: 0 0.85rem; }
-      section { padding: 1.15rem 1rem; }
-    }
+    .table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; border-radius: 6px; }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -254,9 +293,19 @@
       color: var(--muted);
       font-size: 0.88rem;
     }
+    @media (max-width: 640px) {
+      header { padding: 2.5rem 1rem 2.2rem; }
+      main { padding: 0 0.85rem; }
+      section { padding: 1.15rem 1rem; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .btn { transition: none; }
+      .btn:hover { transform: none; }
+    }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <header>
     <div class="badge-row">
       <span class="pill">RandomForestRegressor Only</span>
@@ -265,28 +314,28 @@
       <span class="pill">DIU CSE FYDP</span>
     </div>
     <h1>Soil Organic Matter (%OM) Prediction from 7-in-1 NPK Sensors</h1>
-    <p>A leak-free scikit-learn Random Forest pipeline trained on Kaggle soil chemistry data and tested on five baseline Bangladesh soil samples ahead of Phase-II compost trials.</p>
-    <div class="cta-row">
+    <p>A leak-free scikit-learn Random Forest pipeline trained on 100% of secondary Kaggle soil chemistry data and ready for any 7-in-1 NPK sensor reading ahead of Phase-II compost trials.</p>
+    <nav class="cta-row" aria-label="Primary actions">
       <a class="btn btn-colab" href="https://colab.research.google.com/github/ShoumikBalaSomu/NPK-TO-OM/blob/main/soil_om_random_forest_pipeline.ipynb">Open in Google Colab</a>
       <a class="btn btn-light" href="https://github.com/ShoumikBalaSomu/NPK-TO-OM">View on GitHub</a>
       <a class="btn btn-outline" href="https://www.kaggle.com/datasets/rahuljaiswalonkaggle/soil-fertility-dataset">Kaggle Dataset</a>
-    </div>
+    </nav>
   </header>
 
-  <main>
-    <section>
-      <h2>Verified Held-Out Evaluation &amp; 100% Secondary Refit (<code>n = 880</code>)</h2>
-      <p class="lead">Target derived via Van Bemmelen conversion (<code>%OM = 1.724 &times; %OC</code>) with zero NaN targets. 5-fold CV selected <code>RandomForestRegressor(criterion="absolute_error", n_estimators=200, max_depth=8, min_samples_leaf=4)</code>, then the production pipeline was refitted on all 880 secondary samples.</p>
+  <main id="main-content">
+    <section aria-labelledby="eval-heading">
+      <h2 id="eval-heading">Verified Held-Out Evaluation &amp; 100% Secondary Refit (<code>n = 880</code>)</h2>
+      <p class="lead">Target derived via Van Bemmelen conversion (<code>%OM = 1.724 &times; %OC</code>) with zero NaN targets. 5-fold CV selected <code>RandomForestRegressor(criterion="absolute_error", n_estimators=200, max_depth=8, min_samples_leaf=4)</code>, beating both the train-median (<code>MAE 0.3966</code>, <code>RMSE 0.4826</code>) and train-mean (<code>MAE 0.3993</code>, <code>RMSE 0.4892</code>) baselines before refitting on all 880 secondary samples.</p>
       <div class="metrics-grid">
         <div class="metric-card">
           <div class="metric-label">Held-Out MAE</div>
           <div class="metric-value">0.3897</div>
-          <div class="metric-sub">%OM across 176 test rows</div>
+          <div class="metric-sub">%OM (beats median 0.3966)</div>
         </div>
         <div class="metric-card">
           <div class="metric-label">Held-Out RMSE</div>
           <div class="metric-value">0.4782</div>
-          <div class="metric-sub">%OM error spread</div>
+          <div class="metric-sub">%OM (beats median 0.4826)</div>
         </div>
         <div class="metric-card">
           <div class="metric-label">R&sup2; Score</div>
@@ -301,11 +350,11 @@
       </div>
     </section>
 
-    <section>
-      <h2>System Architecture &amp; Pipeline Flow</h2>
-      <p class="lead">Every cleaning rule, median imputation step, nutrient interaction, scaler, and tree ensemble lives inside a single <code>sklearn.pipeline.Pipeline</code>.</p>
+    <section aria-labelledby="arch-heading">
+      <h2 id="arch-heading">System Architecture &amp; Pipeline Flow</h2>
+      <p class="lead">Every schema rule, sensor-bounds check, median imputation step, nutrient interaction, scaler, and tree ensemble lives inside a single <code>sklearn.pipeline.Pipeline</code>.</p>
 
-      <div class="diagram-box">
+      <div class="diagram-box" role="img" aria-label="Pipeline flow: Sensor Inputs 7-in-1 NPK to Cleaning and Interactions to Random Forest Pipeline to percent OM plus 95 percent Uncertainty to Phase-II Compost Trials">
         <div class="diagram-caption">End-to-End Flow</div>
         <pre class="mermaid">
 flowchart LR
@@ -316,7 +365,7 @@ flowchart LR
         </pre>
       </div>
 
-      <div class="diagram-box">
+      <div class="diagram-box" role="img" aria-label="Mindmap covering Sensor Inputs, Cleaning and Features, Random Forest Only, and Outputs and Phase-II">
         <div class="diagram-caption">Pipeline Mindmap</div>
         <pre class="mermaid">
 mindmap
@@ -352,7 +401,7 @@ mindmap
         </div>
         <div class="card">
           <h3>3. Nutrient Interactions</h3>
-          <p>Engineers <code>NPK_sum</code>, <code>N_to_P</code>, <code>N_to_K</code>, <code>EC_per_pH</code>, plus moisture terms on 7-in-1 data.</p>
+          <p>Engineers <code>NPK_sum</code>, <code>N_to_P</code>, <code>N_to_K</code>, <code>EC_per_pH</code>, plus moisture terms when 7-in-1 fields are trained.</p>
         </div>
         <div class="card">
           <h3>4. Random Forest + 95% PI</h3>
@@ -361,32 +410,32 @@ mindmap
       </div>
     </section>
 
-    <section>
-      <h2>Notebook Plots &amp; Model Diagnostics</h2>
+    <section aria-labelledby="plots-heading">
+      <h2 id="plots-heading">Notebook Plots &amp; Model Diagnostics</h2>
       <p class="lead">Exported directly from executing <code>soil_om_random_forest_pipeline.ipynb</code> on the Kaggle benchmark and Phase-I baseline readings.</p>
       <div class="plot-stack">
         <figure>
-          <img src="assets/om_distribution_corr.png" alt="Distribution of Soil Organic Matter and Correlation Heatmap" />
+          <img src="assets/om_distribution_corr.png" width="2890" height="1021" decoding="async" alt="Histogram of mineral-soil Organic Matter (%OM) showing median 1.02% and correlation heatmap with N, P, K, pH, and EC" />
           <figcaption><strong>Exploratory Analysis:</strong> Mineral-soil <code>%OM</code> clusters between 0.17% and 2.19% (median 1.02%), with weak linear correlation against N/P/K/pH/EC alone.</figcaption>
         </figure>
         <figure>
-          <img src="assets/rf_actual_vs_pred.png" alt="Random Forest Predicted vs Actual %OM and Feature Importance" />
+          <img src="assets/rf_actual_vs_pred.png" width="2938" height="1065" loading="lazy" decoding="async" alt="Scatter plot of Random Forest predicted versus actual %OM with 95% intervals and horizontal bar chart of feature importances" />
           <figcaption><strong>Model Diagnostics:</strong> Held-out predicted vs. actual <code>%OM</code> with 95% tree intervals alongside Random Forest feature importances (top 4 features are engineered domain ratios).</figcaption>
         </figure>
         <figure>
-          <img src="assets/phase1_baseline_npk.png" alt="Phase-I Baseline NPK Profiles and Estimated %OM" />
+          <img src="assets/phase1_baseline_npk.png" width="2940" height="1021" loading="lazy" decoding="async" alt="Grouped bar chart of Phase-I N, P, K readings and dot-interval plot of baseline %OM estimates for 5 Bangladesh soil sites" />
           <figcaption><strong>Phase-I Field Baseline:</strong> Nutrient profiles and pre-compost <code>%OM</code> interval estimates across five baseline Bangladesh soil sites.</figcaption>
         </figure>
       </div>
     </section>
 
-    <section>
-      <h2>Phase-I Baseline 7-in-1 Sensor Readings (Without Compost)</h2>
+    <section aria-labelledby="phase1-heading">
+      <h2 id="phase1-heading">Phase-I Baseline 7-in-1 Sensor Readings (Without Compost)</h2>
       <p class="lead">Collected November 23, 2026 via ESRC Device - 1 (<code>iot.websoftbd.net</code>). Cumilla 2 pH field-verified at <code>7.12</code>.</p>
-      <div class="table-wrap">
+      <div class="table-wrap" role="region" aria-label="Phase-I baseline readings and estimated %OM" tabindex="0">
         <table>
           <thead>
-            <tr><th>Location</th><th>Temp (&deg;C)</th><th>Moisture (%)</th><th>EC</th><th>pH</th><th>N</th><th>P</th><th>K</th><th>Est. %OM</th><th>95% Interval</th></tr>
+            <tr><th scope="col">Location</th><th scope="col">Temp (&deg;C)</th><th scope="col">Moisture (%)</th><th scope="col">EC</th><th scope="col">pH</th><th scope="col">N</th><th scope="col">P</th><th scope="col">K</th><th scope="col">Est. %OM</th><th scope="col">95% Interval</th></tr>
           </thead>
           <tbody>
             <tr><td><strong>Cumilla</strong></td><td>24.4</td><td>100</td><td>0.396</td><td>7.11</td><td>25</td><td>34</td><td>86</td><td>1.2118</td><td>0.5000 – 1.8274</td></tr>
@@ -399,16 +448,16 @@ mindmap
       </div>
     </section>
 
-    <section>
-      <h2>Repository Mirrors &amp; Notebook</h2>
+    <section aria-labelledby="mirrors-heading">
+      <h2 id="mirrors-heading">Repository Mirrors &amp; Notebook</h2>
       <p class="lead">Mirrored across four Git hosting platforms with automated CI checks (<code>ruff</code>, <code>pytest</code>, single-notebook validation):</p>
-      <div class="mirrors">
+      <nav class="mirrors" aria-label="Repository mirrors">
         <a class="mirror-link" href="https://github.com/ShoumikBalaSomu/NPK-TO-OM">GitHub</a>
         <a class="mirror-link" href="https://gitlab.com/ShoumikBalaSomu/npk-to-om">GitLab</a>
         <a class="mirror-link" href="https://bitbucket.org/shoumikbalasomu/npk-to-om">Bitbucket</a>
         <a class="mirror-link" href="https://sourceforge.net/projects/npk-to-om/">SourceForge</a>
         <a class="mirror-link" href="https://colab.research.google.com/github/ShoumikBalaSomu/NPK-TO-OM/blob/main/soil_om_random_forest_pipeline.ipynb">Colab Notebook</a>
-      </div>
+      </nav>
     </section>
   </main>
 

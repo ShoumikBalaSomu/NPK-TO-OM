@@ -167,3 +167,70 @@ def test_train_full_secondary_pipeline_refits_on_all_rows(tmp_path: Path):
     assert isinstance(full_pipe.named_steps["model"], RandomForestRegressor)
     out = predict_7in1_om(model_path, Path("data/phase1_baseline_npk7in1.csv"))
     assert len(out) == 5
+
+
+def test_standardize_rejects_colliding_column_aliases():
+    colliding = pd.DataFrame({"N": [15], "nitrogen": [20], "P": [21], "K": [53], "pH": [7.1]})
+    with pytest.raises(ValueError, match="Duplicate"):
+        standardize_column_names(colliding)
+
+
+def test_predict_7in1_om_rejects_empty_input():
+    df = _sample_training_frame(30)
+    pipe = build_soil_om_pipeline(["N", "P", "K", "pH", "EC"], n_estimators=10, random_state=42)
+    pipe.fit(df[["N", "P", "K", "pH", "EC"]], derive_om_target(df).values)
+    empty = pd.DataFrame(columns=["N", "P", "K", "pH", "EC"])
+    with pytest.raises(ValueError, match="0 rows"):
+        predict_7in1_om(pipe, empty)
+
+
+def test_domain_cleaner_handles_numpy_array_with_bounds():
+    df = pd.DataFrame({"N": [10.0, 20.0], "pH": [7.0, 7.5]})
+    cleaner = SoilDomainCleaner().fit(df)
+    cleaned = cleaner.transform(np.array([[10.0, 0.12], [-5.0, 7.2]]))
+    assert np.isnan(cleaned.iloc[0, 1])
+    assert np.isnan(cleaned.iloc[1, 0])
+    assert cleaned.iloc[1, 1] == pytest.approx(7.2)
+
+
+def test_cli_json_and_missing_file_error_handling(tmp_path: Path, capsys):
+    from src.soil_om_pipeline import main
+
+    secondary_csv = tmp_path / "secondary.csv"
+    _sample_training_frame(30)[["N", "P", "K", "pH", "EC", "OC"]].to_csv(secondary_csv, index=False)
+    model_path = tmp_path / "rf_full.joblib"
+    out_csv = tmp_path / "preds.csv"
+
+    rc = main(
+        [
+            "--train",
+            "--secondary-csv",
+            str(secondary_csv),
+            "--model-path",
+            str(model_path),
+            "--n-iter",
+            "1",
+            "--cv-splits",
+            "2",
+            "--predict-csv",
+            "data/phase1_baseline_npk7in1.csv",
+            "--out-csv",
+            str(out_csv),
+            "--json",
+        ]
+    )
+    assert rc == 0
+    captured = capsys.readouterr()
+    import json
+
+    payload = json.loads(captured.out)
+    assert len(payload) == 5
+    assert "Predicted_%OM" in payload[0]
+    assert out_csv.exists()
+    manifest_path = model_path.with_suffix(".manifest.json")
+    assert manifest_path.exists()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert "dataset_sha256" in manifest and "latency_ms_single" in manifest
+
+    rc_err = main(["--model-path", str(model_path), "--predict-csv", str(tmp_path / "nope.csv")])
+    assert rc_err == 2

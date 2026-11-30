@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://shoumikbalasomu.github.io/NPK-TO-OM/sitemap.xml

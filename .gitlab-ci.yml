@@ -6,5 +6,7 @@ stages:
 sqm_pipeline_tests:
   stage: test
   script:
-    - pip install --no-cache-dir -r requirements.txt pytest
+    - pip install --no-cache-dir -r requirements.txt pytest ruff
+    - ruff check src tests
+    - python -c "import json, glob; nbs = glob.glob('**/*.ipynb', recursive=True); assert len(nbs) == 1, nbs; json.load(open(nbs[0]))"
     - pytest -v

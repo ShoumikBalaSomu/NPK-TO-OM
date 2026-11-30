@@ -57,10 +57,10 @@ flowchart LR
 ```
 
 Everything happens inside one `sklearn.pipeline.Pipeline` in [`src/soil_om_pipeline.py`](src/soil_om_pipeline.py) and [`soil_om_random_forest_pipeline.ipynb`](soil_om_random_forest_pipeline.ipynb):
-1. **`SchemaStandardizer`** maps 7-in-1 sensor aliases (`nitrogen`, `temp`, `humidity`, `ph_value`, etc.) to canonical names.
-2. **`SoilDomainCleaner`** turns out-of-range sensor glitches (e.g., Cumilla 2's raw `pH = 0.12` display glitch or Kaggle's `pH = 0.90 / 11.15`) into `NaN`.
+1. **`SchemaStandardizer`** maps 7-in-1 aliases (`nitrogen`, `temp`, `humidity`, `ph_value`, etc.) to canonical names and rejects colliding duplicates.
+2. **`SoilDomainCleaner`** turns out-of-range sensor glitches (e.g., Cumilla 2's raw `pH = 0.12` glitch or Kaggle's `pH = 0.90 / 11.15`) into `NaN`.
 3. **`SimpleImputer(strategy="median")`** fills missing values from training folds only.
-4. **`SoilInteractionEngineer`** adds `NPK_sum`, `N_to_P`, `N_to_K`, `EC_per_pH`, plus `EC_x_Moisture` and `Temp_x_Moisture` when moisture/temperature telemetry is trained.
+4. **`SoilInteractionEngineer`** adds `NPK_sum`, `N_to_P`, `N_to_K`, `EC_per_pH`, plus `EC_x_Moisture` and `Temp_x_Moisture` when 7-in-1 moisture/temperature telemetry is trained.
 5. **`RobustScaler`** scales heavy-tailed soil readings.
 6. **`RandomForestRegressor`** (the only ML model used) is tuned on `80/20` CV, **refit on 100% (`880/880`) of the secondary dataset**, and predicts `%OM` with empirical 95% tree-ensemble intervals.
 
@@ -68,19 +68,20 @@ Everything happens inside one `sklearn.pipeline.Pipeline` in [`src/soil_om_pipel
 
 ## Verified Benchmark Results (Kaggle `dataset1.csv`)
 
-Trained and evaluated end-to-end in [`soil_om_random_forest_pipeline.ipynb`](soil_om_random_forest_pipeline.ipynb) on all **880 records** from [Kaggle Soil Fertility Dataset](https://www.kaggle.com/datasets/rahuljaiswalonkaggle/soil-fertility-dataset) (`%OM = 1.724 × %OC`, 0 NaN targets, 4 out-of-range pH rows flagged inside the pipeline).
+Evaluated end-to-end in [`soil_om_random_forest_pipeline.ipynb`](soil_om_random_forest_pipeline.ipynb) on all **880 records** from [Kaggle Soil Fertility Dataset](https://www.kaggle.com/datasets/rahuljaiswalonkaggle/soil-fertility-dataset) (`%OM = 1.724 × %OC`, 0 NaN targets, 4 out-of-range pH rows flagged inside the pipeline).
 
-5-fold cross-validation (`RandomizedSearchCV`) selected `RandomForestRegressor(criterion="absolute_error", n_estimators=200, max_depth=8, min_samples_split=10, min_samples_leaf=4, max_features="sqrt")`. Median-splitting (`absolute_error`) keeps the single extreme `OC = 24.0%` (`41.38% OM`) entry from skewing tree leaves.
+5-fold CV selected `RandomForestRegressor(criterion="absolute_error", n_estimators=200, max_depth=8, min_samples_split=10, min_samples_leaf=4, max_features="sqrt")`. Median-splitting (`absolute_error`) prevents the single extreme `OC = 24.0%` (`41.38% OM`) entry from skewing leaf predictions and beats both trivial scalar baselines:
 
-| Held-Out Metric (`n = 176`) | Verified Value |
-| :--- | :---: |
-| **MAE** | `0.3897 %OM` |
-| **RMSE** | `0.4782 %OM` |
-| **R² Score** | `0.0170` |
-| **Mean Bias** | `+0.0167 %OM` |
-| **95% PI Coverage** | `83.52%` |
+| Model / Reference (`n = 176` Held-Out) | MAE (`%OM`) | RMSE (`%OM`) | R² Score |
+| :--- | :---: | :---: | :---: |
+| Train-Mean Baseline (`1.0817 %OM`) | `0.3993` | `0.4892` | `-0.0285` |
+| Train-Median Baseline (`1.0172 %OM`) | `0.3966` | `0.4826` | `-0.0012` |
+| **`RandomForestRegressor` Pipeline** | **`0.3897`** | **`0.4782`** | **`0.0170`** |
 
-*Why is R² low on Kaggle N/P/K/pH/EC alone?* Across mineral soils in `dataset1.csv`, basic N/P/K/pH/EC measurements correlate weakly (`|r| <= 0.05`) with lab `%OC`. This establishes an honest pre-compost baseline and motivates pairing 7-in-1 telemetry with Phase-II laboratory SOC assays.
+- **Mean Bias:** `+0.0167 %OM` · **95% PI Coverage:** `83.52%` · **Single-Sample Latency:** `~45 ms`
+- **Provenance:** Both the CLI and notebook write a companion `models/soil_om_rf_pipeline.manifest.json` containing the dataset SHA-256 hash, package versions, and latency benchmark.
+
+*Why is R² modest on Kaggle N/P/K/pH/EC alone?* Across mineral soils in `dataset1.csv`, N/P/K/pH/EC correlate weakly (`|r| <= 0.05`) with lab `%OC`. This sets an honest pre-compost baseline until Phase-II paired laboratory SOC assays are added.
 
 ### Target Distribution & Feature Correlations
 ![Soil Organic Matter Distribution and Correlation Heatmap](docs/assets/om_distribution_corr.png)
@@ -92,7 +93,7 @@ Trained and evaluated end-to-end in [`soil_om_random_forest_pipeline.ipynb`](soi
 
 ## Phase-I Baseline Samples (`data/phase1_baseline_npk7in1.csv`)
 
-Predictions below come from the final `RandomForestRegressor` pipeline refitted on **100% (`880/880`)** of the secondary Kaggle dataset across five no-compost readings captured November 23, 2026 via `ESRC Device - 1` (`iot.websoftbd.net`), with Cumilla 2 verified at `pH = 7.12`:
+Predictions from the `RandomForestRegressor` pipeline refitted on **100% (`880/880`)** of the secondary Kaggle dataset across five no-compost readings captured November 23, 2026 via `ESRC Device - 1` (`iot.websoftbd.net`), with Cumilla 2 verified at `pH = 7.12`:
 
 | Location | Temp (°C) | Moisture (%) | EC | pH | N | P | K | Estimated `%OM` | 95% Interval |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -116,8 +117,8 @@ pip install -r requirements.txt pytest ruff jupyter nbconvert
 # Train Random Forest on 100% of secondary data & predict on any 7-in-1 CSV
 python -m src.soil_om_pipeline --train --predict-csv data/phase1_baseline_npk7in1.csv
 
-# Or predict from a single 7-in-1 NPK reading
-python -m src.soil_om_pipeline --n 25 --p 34 --k 86 --ph 7.11 --ec 0.396 --temp 24.4 --moisture 100
+# Export JSON or atomic CSV predictions for a single 7-in-1 reading
+python -m src.soil_om_pipeline --n 25 --p 34 --k 86 --ph 7.11 --ec 0.396 --temp 24.4 --moisture 100 --json
 
 # Quality gate
 ruff check src tests
@@ -131,13 +132,14 @@ Or launch [Google Colab](https://colab.research.google.com/github/ShoumikBalaSom
 ```text
 NPK-TO-OM/
 ├── soil_om_random_forest_pipeline.ipynb   # Single end-to-end notebook (Colab ready)
-├── src/soil_om_pipeline.py                # Reusable sklearn cleaning + Random Forest Pipeline
-├── tests/test_pipeline.py                 # Pytest SQM test suite
+├── src/soil_om_pipeline.py                # Reusable sklearn Pipeline, manifest & CLI
+├── tests/test_pipeline.py                 # Automated Pytest SQM suite
 ├── data/
 │   ├── README.md                          # Kaggle & field baseline guide
 │   └── phase1_baseline_npk7in1.csv        # 5 Phase-I baseline sensor readings
 ├── docs/
-│   ├── index.html                         # GitHub Pages site
+│   ├── index.html                         # Accessible, SEO-ready GitHub Pages site
+│   ├── robots.txt & sitemap.xml           # Crawlability metadata
 │   └── assets/                            # Verified PNG plots from notebook run
 ├── scripts/push_all_mirrors.sh            # Multi-remote Git helper
 ├── .github/workflows/                     # CI + GitHub Pages deployment

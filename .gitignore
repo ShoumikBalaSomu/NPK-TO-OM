@@ -6,6 +6,7 @@ venv/
 .ruff_cache/
 .ipynb_checkpoints/
 models/*.joblib
+models/*.manifest.json
 data/dataset1.csv
 .DS_Store
 Thumbs.db

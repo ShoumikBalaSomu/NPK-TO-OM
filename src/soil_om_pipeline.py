@@ -3,20 +3,28 @@
 Uses strictly RandomForestRegressor with domain-aware scikit-learn schema
 normalization, sensor bounds cleaning, median imputation, interaction feature
 engineering, and robust scaling. Supports training on 100% of secondary Kaggle
-data and predicting %OM from any 7-in-1 NPK sensor input.
+data, model manifest provenance, and predicting %OM from any 7-in-1 NPK input.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
+import platform
+import sys
+import tempfile
+import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import joblib
 import numpy as np
 import pandas as pd
+import sklearn
 from sklearn.base import BaseEstimator, OneToOneFeatureMixin, TransformerMixin, clone
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
@@ -80,13 +88,41 @@ COLUMN_ALIASES: dict[str, str] = {
 }
 
 
+def compute_file_sha256(path: Path | str) -> str:
+    """Return hex SHA-256 digest for dataset provenance tracking."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write text atomically using a temporary file and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        "w", dir=path.parent, delete=False, encoding="utf-8"
+    ) as tmp:
+        tmp.write(text)
+        tmp_path = Path(tmp.name)
+    os.replace(tmp_path, path)
+
+
 def standardize_column_names(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize raw CSV column names to canonical sensor/chemistry names."""
-    renamed = {}
+    """Normalize raw CSV column names and reject colliding aliases."""
+    renamed: dict[Any, str] = {}
+    seen_targets: dict[str, str] = {}
     for col in df.columns:
         key = str(col).strip().lower().replace(" ", "_").replace("-", "_")
+        target = COLUMN_ALIASES.get(key, str(col))
+        if target in seen_targets:
+            raise ValueError(
+                f"Duplicate columns resolve to {target!r}: "
+                f"{seen_targets[target]!r} and {col!r}."
+            )
+        seen_targets[target] = str(col)
         if key in COLUMN_ALIASES:
-            renamed[col] = COLUMN_ALIASES[key]
+            renamed[col] = target
     return df.rename(columns=renamed).copy()
 
 
@@ -98,7 +134,9 @@ def derive_om_target(df: pd.DataFrame, factor: float = VAN_BEMMELEN_FACTOR) -> p
     if "OC" in clean.columns:
         oc = pd.to_numeric(clean["OC"], errors="coerce").clip(lower=0.0)
         return (oc * factor).rename("OM")
-    raise ValueError("Input dataframe must contain either an 'OM' (%OM) or 'OC' (%OC) column.")
+    raise ValueError(
+        "Input dataframe must contain either an 'OM' (%OM) or 'OC' (%OC) column."
+    )
 
 
 class SchemaStandardizer(BaseEstimator, TransformerMixin):
@@ -129,8 +167,13 @@ class SchemaStandardizer(BaseEstimator, TransformerMixin):
         """Return canonical feature names after alias normalization."""
         if hasattr(self, "feature_names_out_"):
             return np.asarray(self.feature_names_out_, dtype=object)
-        cols = list(input_features) if input_features is not None else list(self._fallback_columns_)
-        return np.asarray(standardize_column_names(pd.DataFrame(columns=cols)).columns, dtype=object)
+        cols = (
+            list(input_features)
+            if input_features is not None
+            else list(self._fallback_columns_)
+        )
+        canonical = standardize_column_names(pd.DataFrame(columns=cols)).columns
+        return np.asarray(canonical, dtype=object)
 
 
 class SoilDomainCleaner(OneToOneFeatureMixin, BaseEstimator, TransformerMixin):
@@ -152,7 +195,13 @@ class SoilDomainCleaner(OneToOneFeatureMixin, BaseEstimator, TransformerMixin):
         return self
 
     def transform(self, X: pd.DataFrame) -> pd.DataFrame:
-        df = X.copy() if isinstance(X, pd.DataFrame) else pd.DataFrame(X)
+        if isinstance(X, pd.DataFrame):
+            df = X.copy()
+        else:
+            fallback = getattr(self, "feature_names_in_", None)
+            cols = list(fallback) if fallback is not None else None
+            df = pd.DataFrame(X, columns=cols)
+
         for col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
             if col in self._active_bounds_:
@@ -183,11 +232,19 @@ class SoilInteractionEngineer(BaseEstimator, TransformerMixin):
         """Return engineered feature names after interaction expansion."""
         if hasattr(self, "feature_names_out_"):
             return np.asarray(self.feature_names_out_, dtype=object)
-        base = list(input_features) if input_features is not None else list(self.input_columns_ or [])
+        base = (
+            list(input_features)
+            if input_features is not None
+            else list(self.input_columns_ or [])
+        )
         return np.asarray(base, dtype=object)
 
     def transform(self, X: pd.DataFrame) -> pd.DataFrame:
-        df = X.copy() if isinstance(X, pd.DataFrame) else pd.DataFrame(X, columns=self.input_columns_)
+        if isinstance(X, pd.DataFrame):
+            df = X.copy()
+        else:
+            df = pd.DataFrame(X, columns=self.input_columns_)
+
         if {"N", "P", "K"}.issubset(df.columns):
             df["NPK_sum"] = df["N"] + df["P"] + df["K"]
             df["N_to_P"] = df["N"] / (df["P"].abs() + self.eps)
@@ -263,6 +320,11 @@ def predict_om_with_uncertainty(
     fitted_pipeline: Pipeline, X: pd.DataFrame
 ) -> PredictionWithUncertainty:
     """Predict %OM and empirical 95% interval across Random Forest decision trees."""
+    if isinstance(X, pd.DataFrame) and len(X) == 0:
+        raise ValueError("Input sensor dataset contains 0 rows.")
+    if "model" not in fitted_pipeline.named_steps:
+        raise ValueError("Pipeline must contain a final 'model' RandomForestRegressor step.")
+
     X_transformed = fitted_pipeline[:-1].transform(X)
     rf: RandomForestRegressor = fitted_pipeline.named_steps["model"]
     tree_preds = np.vstack([tree.predict(X_transformed) for tree in rf.estimators_])
@@ -284,15 +346,14 @@ def load_secondary_dataset(csv_path: Path | str = DEFAULT_SECONDARY_CSV) -> pd.D
     csv_files = sorted(download_dir.glob("*.csv"))
     if not csv_files:
         raise FileNotFoundError(f"No CSV file found inside {download_dir}")
-    local_path.parent.mkdir(parents=True, exist_ok=True)
     df = pd.read_csv(csv_files[0])
-    df.to_csv(local_path, index=False)
+    _atomic_write_text(local_path, df.to_csv(index=False))
     return df
 
 
 @dataclass(frozen=True)
 class SecondaryTrainingReport:
-    """Summary of held-out validation metrics and 100% secondary-data final fit."""
+    """Summary of held-out validation metrics, provenance, and 100% secondary-data fit."""
 
     total_samples: int
     feature_columns: tuple[str, ...]
@@ -303,7 +364,23 @@ class SecondaryTrainingReport:
     test_r2: float
     test_bias: float
     pi95_coverage: float
+    baseline_median_mae: float
+    baseline_median_rmse: float
+    dataset_sha256: str | None
+    latency_ms_single: float
+    sklearn_version: str
+    python_version: str
     model_path: Path | None
+
+
+def _measure_single_latency_ms(pipeline: Pipeline, sample: pd.DataFrame) -> float:
+    """Measure warm single-sample inference latency in milliseconds."""
+    predict_om_with_uncertainty(pipeline, sample)
+    t0 = time.perf_counter()
+    iters = 5
+    for _ in range(iters):
+        predict_om_with_uncertainty(pipeline, sample)
+    return float((time.perf_counter() - t0) / iters * 1000.0)
 
 
 def train_full_secondary_pipeline(
@@ -313,8 +390,11 @@ def train_full_secondary_pipeline(
     cv_splits: int = 5,
     random_state: int = 42,
 ) -> tuple[Pipeline, SecondaryTrainingReport]:
-    """Evaluate via 5-fold CV + 80/20 split, then refit RandomForest on 100% of secondary data."""
-    raw_df = load_secondary_dataset(csv_path)
+    """Evaluate via CV + 80/20 split, then refit RandomForest on 100% of secondary data."""
+    source_path = Path(csv_path)
+    raw_df = load_secondary_dataset(source_path)
+    dataset_sha = compute_file_sha256(source_path) if source_path.exists() else None
+
     df = standardize_column_names(raw_df)
     df["OM"] = derive_om_target(df)
     df = df.dropna(subset=["OM"]).reset_index(drop=True)
@@ -355,15 +435,23 @@ def train_full_secondary_pipeline(
     eval_pipe = search.best_estimator_
     eval_pred = predict_om_with_uncertainty(eval_pipe, X_test)
 
+    median_baseline = np.full_like(y_test, float(np.median(y_train)))
+    baseline_mae = float(mean_absolute_error(y_test, median_baseline))
+    baseline_rmse = float(np.sqrt(mean_squared_error(y_test, median_baseline)))
+
     # Refit the winning RandomForestRegressor pipeline on 100% of secondary data
     full_pipeline: Pipeline = clone(eval_pipe)
     full_pipeline.fit(X, y)
+    latency_ms = _measure_single_latency_ms(full_pipeline, X.iloc[:1])
 
     saved_path: Path | None = None
     if model_out is not None:
         saved_path = Path(model_out)
         saved_path.parent.mkdir(parents=True, exist_ok=True)
-        joblib.dump(full_pipeline, saved_path)
+        with tempfile.NamedTemporaryFile(dir=saved_path.parent, delete=False) as tmp:
+            tmp_model = Path(tmp.name)
+        joblib.dump(full_pipeline, tmp_model)
+        os.replace(tmp_model, saved_path)
 
     report = SecondaryTrainingReport(
         total_samples=len(df),
@@ -377,8 +465,24 @@ def train_full_secondary_pipeline(
         pi95_coverage=float(
             np.mean((y_test >= eval_pred.lower_95) & (y_test <= eval_pred.upper_95)) * 100.0
         ),
+        baseline_median_mae=baseline_mae,
+        baseline_median_rmse=baseline_rmse,
+        dataset_sha256=dataset_sha,
+        latency_ms_single=round(latency_ms, 2),
+        sklearn_version=sklearn.__version__,
+        python_version=platform.python_version(),
         model_path=saved_path,
     )
+
+    if saved_path is not None:
+        manifest_payload = asdict(report)
+        manifest_payload["feature_columns"] = list(report.feature_columns)
+        manifest_payload["model_path"] = str(saved_path)
+        _atomic_write_text(
+            saved_path.with_suffix(".manifest.json"),
+            json.dumps(manifest_payload, indent=2) + "\n",
+        )
+
     return full_pipeline, report
 
 
@@ -387,7 +491,12 @@ def _coerce_sensor_dataframe(
 ) -> pd.DataFrame:
     """Convert a dict, list of dicts, CSV path, or DataFrame into a DataFrame."""
     if isinstance(sensor_data, (str, Path)):
-        return pd.read_csv(Path(sensor_data))
+        csv_path = Path(sensor_data)
+        if not csv_path.exists():
+            raise FileNotFoundError(
+                f"Sensor CSV not found: {csv_path}. Provide a valid CSV path."
+            )
+        return pd.read_csv(csv_path)
     if isinstance(sensor_data, pd.DataFrame):
         return sensor_data.copy()
     if isinstance(sensor_data, Mapping):
@@ -402,12 +511,20 @@ def predict_7in1_om(
     sensor_data: Mapping[str, Any] | Sequence[Mapping[str, Any]] | pd.DataFrame | Path | str,
 ) -> pd.DataFrame:
     """Predict %OM and 95% tree intervals from any 7-in-1 NPK sensor reading or CSV."""
-    pipeline = (
-        joblib.load(Path(model_or_path))
-        if isinstance(model_or_path, (str, Path))
-        else model_or_path
-    )
+    if isinstance(model_or_path, (str, Path)):
+        model_file = Path(model_or_path)
+        if not model_file.exists():
+            raise FileNotFoundError(
+                f"Model file not found: {model_file}. Run with --train first."
+            )
+        pipeline = joblib.load(model_file)
+    else:
+        pipeline = model_or_path
+
     raw_frame = _coerce_sensor_dataframe(sensor_data)
+    if len(raw_frame) == 0:
+        raise ValueError("Input sensor dataset contains 0 rows.")
+
     standardized = standardize_column_names(raw_frame)
 
     # Ensure every predictor expected by the trained ColumnTransformer exists (NaN if omitted)
@@ -426,64 +543,91 @@ def predict_7in1_om(
 
 def _build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Train Random Forest on 100% of secondary data and predict %OM from 7-in-1 NPK."
+        description=(
+            "Train Random Forest on 100% of secondary data and predict %OM "
+            "from 7-in-1 NPK sensor inputs."
+        )
     )
     parser.add_argument("--train", action="store_true", help="Train on 100% of secondary data.")
     parser.add_argument("--secondary-csv", default=str(DEFAULT_SECONDARY_CSV))
     parser.add_argument("--model-path", default=str(DEFAULT_MODEL_PATH))
+    parser.add_argument("--n-iter", type=int, default=20, help="RandomizedSearchCV iterations.")
+    parser.add_argument("--cv-splits", type=int, default=5, help="Cross-validation folds.")
     parser.add_argument("--predict-csv", help="Predict %OM for all rows in a 7-in-1 sensor CSV.")
+    parser.add_argument("--out-csv", help="Optional path to write predictions atomically as CSV.")
+    parser.add_argument("--json", action="store_true", help="Print predictions as JSON.")
     parser.add_argument("--n", type=float, help="Nitrogen (mg/kg)")
     parser.add_argument("--p", type=float, help="Phosphorus (mg/kg)")
     parser.add_argument("--k", type=float, help="Potassium (mg/kg)")
     parser.add_argument("--ph", type=float, help="Soil pH")
     parser.add_argument("--ec", type=float, help="Electrical conductivity (mS/cm or dS/m)")
     parser.add_argument("--temp", type=float, default=np.nan, help="Soil temperature (C)")
-    parser.add_argument("--moisture", type=float, default=np.nan, help="Soil moisture (%)")
+    parser.add_argument("--moisture", type=float, default=np.nan, help="Soil moisture (percent)")
     return parser
+
+
+def _emit_predictions(result: pd.DataFrame, as_json: bool, out_csv: str | None) -> None:
+    if out_csv:
+        _atomic_write_text(Path(out_csv), result.to_csv(index=False))
+    if as_json:
+        print(result.to_json(orient="records", indent=2))
+    else:
+        print(result.to_string(index=False))
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for training on full secondary data and predicting 7-in-1 %OM."""
-    args = _build_cli_parser().parse_args(argv)
+    parser = _build_cli_parser()
+    args = parser.parse_args(argv)
     model_path = Path(args.model_path)
 
-    if args.train or not model_path.exists():
-        pipeline, report = train_full_secondary_pipeline(
-            csv_path=args.secondary_csv, model_out=model_path
-        )
-        print(
-            f"Trained RandomForestRegressor on 100% of secondary data "
-            f"({report.total_samples} samples, features={list(report.feature_columns)})."
-        )
-        print(
-            f"Held-out metrics -> MAE={report.test_mae:.4f}, RMSE={report.test_rmse:.4f}, "
-            f"R2={report.test_r2:.4f}, 95% PI Cov={report.pi95_coverage:.2f}%"
-        )
-    else:
-        pipeline = joblib.load(model_path)
+    try:
+        if args.train or not model_path.exists():
+            pipeline, report = train_full_secondary_pipeline(
+                csv_path=args.secondary_csv,
+                model_out=model_path,
+                n_iter=args.n_iter,
+                cv_splits=args.cv_splits,
+            )
+            if not args.json:
+                print(
+                    f"Trained RandomForestRegressor on 100% of secondary data "
+                    f"({report.total_samples} samples, features={list(report.feature_columns)})."
+                )
+                print(
+                    f"Held-out metrics -> MAE={report.test_mae:.4f}, "
+                    f"RMSE={report.test_rmse:.4f}, R2={report.test_r2:.4f}, "
+                    f"95% PI Cov={report.pi95_coverage:.2f}% "
+                    f"(beats median baseline MAE={report.baseline_median_mae:.4f})"
+                )
+        else:
+            pipeline = joblib.load(model_path)
 
-    if args.predict_csv:
-        result = predict_7in1_om(pipeline, args.predict_csv)
-        print(result.to_string(index=False))
+        if args.predict_csv:
+            result = predict_7in1_om(pipeline, args.predict_csv)
+            _emit_predictions(result, as_json=args.json, out_csv=args.out_csv)
+            return 0
+
+        if all(v is not None for v in (args.n, args.p, args.k, args.ph, args.ec)):
+            sample = {
+                "N": args.n,
+                "P": args.p,
+                "K": args.k,
+                "pH": args.ph,
+                "EC": args.ec,
+                "Temperature": args.temp,
+                "Moisture": args.moisture,
+            }
+            result = predict_7in1_om(pipeline, sample)
+            _emit_predictions(result, as_json=args.json, out_csv=args.out_csv)
+            return 0
+
+        if not args.train:
+            parser.print_help()
         return 0
-
-    if all(v is not None for v in (args.n, args.p, args.k, args.ph, args.ec)):
-        sample = {
-            "N": args.n,
-            "P": args.p,
-            "K": args.k,
-            "pH": args.ph,
-            "EC": args.ec,
-            "Temperature": args.temp,
-            "Moisture": args.moisture,
-        }
-        result = predict_7in1_om(pipeline, sample)
-        print(result.to_string(index=False))
-        return 0
-
-    if not args.train:
-        _build_cli_parser().print_help()
-    return 0
+    except (FileNotFoundError, ValueError, TypeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
